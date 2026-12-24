@@ -55,3 +55,7 @@ test('рельеф и время', () => {
   const s = C.stats({ lat: 50, lon: 30, alt: 100 }, [C.wp(16, { lat: B[0], lon: B[1], alt: 0 }), C.wp(20)], { loaded: true, wind: 5, dir: 270, temp: 15, hum: 50 }, { speed: 15, range: 12, payload: 0 });
   near(s.total, 8000, 1); near(s.time, 4000 / 20 + 4000 / 10, 1);
 });
+test('действия привязаны к своей точке', () => {
+  const at = o => C.wp(16, { lat: 50, lon: 30, ...o }), w = [C.wp(178), C.wp(22, { lat: 50, lon: 30 }), at(), C.wp(183), C.wp(201, { lat: 50, lon: 31 }), at(), C.wp(20), C.wp(181)];
+  assert.deepEqual([...C.actionsAt(w)].map(([k, v]) => [k, v.length]), [[-1, 2], [1, 0], [2, 2], [5, 0]]);
+});

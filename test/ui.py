@@ -84,7 +84,12 @@ with sync_playwright() as p:
     B('МЕТКИ').click(); shot('8-markers'); B('ПОГОДА').click(); shot('9-weather')
     B('КОМПАС').click(); B('Тысячные 60-00').click(); pg.get_by_placeholder('Например 36-00').fill('15-00'); B('Задать').click(); assert abs(state()['az'] - 90) < 1e-6; shot('10-compass')
     B('МИССИЯ').click(); shot('10b'); print(errors, pg.locator('.item').count()); pg.locator('.item small').nth(2).click(timeout=4000); shot('11-wp'); pg.locator('dialog select').select_option('19'); pg.get_by_label('Время, с').fill('30'); B('Сохранить').click(); assert act()['wps'][1]['cmd'] == 19 and act()['wps'][1]['p'][0] == 30
-    B('Закрыть').click(); B('Моя позиция').click(); pg.wait_for_selector('text=Точность'); shot('12-pos'); B('Перенести Home сюда').click(); pg.wait_for_timeout(300); assert abs(act()['home']['lat'] - 50.46) < 1e-9
+    # действие добавляется к точке, а не заменяет её
+    n = len(act()['wps']); pg.locator('.item small').nth(2).click(); pg.locator('dialog select').select_option('183'); pg.wait_for_selector('text=Действие в точке 2'); shot('17-action'); pg.get_by_label('PWM').fill('1900'); B('Сохранить').click()
+    pg.wait_for_selector('text=ДЕЙСТВИЯ В ТОЧКЕ (1)'); B('+ Действие').click(); pg.wait_for_selector('text=Действие в точке 2'); B('Отмена').click(); pg.wait_for_selector('text=ДЕЙСТВИЯ В ТОЧКЕ (1)'); B('+ Действие').click(); B('Сохранить').click(); pg.wait_for_selector('text=ДЕЙСТВИЯ В ТОЧКЕ (2)'); shot('18-point'); B('Отмена').click()
+    w = act()['wps']; assert len(w) == n + 2 and [x['cmd'] for x in w[1:4]] == [19, 183, 206] and w[2]['p'][1] == 1900, w
+    assert pg.locator('.pin b').all_inner_texts() == ['2']; shot('19-list')
+    B('Закрыть').click(); shot('20-badge'); B('Моя позиция').click(); pg.wait_for_selector('text=Точность'); shot('12-pos'); B('Перенести Home сюда').click(); pg.wait_for_timeout(300); assert abs(act()['home']['lat'] - 50.46) < 1e-9
     pg.reload(); pg.wait_for_timeout(400); assert act()['wps'][1]['cmd'] == 19
     pg.set_viewport_size({'width': 860, 'height': 400}); pg.wait_for_timeout(300); B('Меню').click(); shot('13-land')
     # без сети

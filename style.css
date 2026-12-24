@@ -42,7 +42,10 @@ dialog h2{margin:0;font-size:16px;overflow-wrap:anywhere}
 .sw{width:40px;padding:0}.sw.on{outline:3px solid #fff}
 #toast{display:block;margin:0;color:var(--text);position:fixed;z-index:3000;inset:auto;left:50%;bottom:calc(90px + env(safe-area-inset-bottom));transform:translateX(-50%);width:max-content;max-width:88%;background:#030712;border:1px solid var(--line);border-radius:4px;padding:9px 13px;opacity:0;transition:opacity .2s;pointer-events:none}
 #toast.show{opacity:1}
-.pin{display:grid;place-items:center;border-radius:50%;border:2px solid #fff;color:#fff;font:700 12px ui-monospace,monospace;box-shadow:0 1px 4px #000a}
+.pin{position:relative;display:grid;place-items:center;border-radius:50%;border:2px solid #fff;color:#fff;font:700 12px ui-monospace,monospace;box-shadow:0 1px 4px #000a}
+.pin b,.count{background:#facc15;color:#000;border-radius:9px;min-width:18px;height:18px;padding:0 4px;font:700 11px/18px ui-monospace,monospace;text-align:center}
+.pin b{position:absolute;top:-10px;right:-12px;border:1px solid #000}.count{display:inline-block;margin-left:7px}
+.item.sub{margin-left:22px}
 .pin.sel{outline:3px solid var(--warn)}
 .leaflet-container{font:inherit;font-size:12px}
 .leaflet-tooltip.name{background:rgba(11,17,32,.86);color:#fff;border:0;border-radius:3px;padding:1px 6px;box-shadow:none}.leaflet-tooltip.name::before{display:none}

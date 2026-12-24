@@ -306,6 +306,17 @@ function weatherBadge(w, craft) {
   if (w.wind > 10 || w.temp < 0 || w.temp > 35 || (craft.payload > 70 && w.wind > 8)) return { level: 'warn', text: 'ОСТОРОЖНО' };
   return { level: 'ok', text: 'OK' };
 }
+/** Действия без своего места на карте → точка, в которой они выполнятся. Ключ — номер точки, −1 — Home. */
+function actionsAt(wps) {
+  const out = new Map([[-1, []]]);
+  let host = -1;
+  wps.forEach((w, i) => {
+    if (w.cmd === 20) host = -1; // после RTL борт уже у Home
+    else if (hasPos(w) && w.cmd !== 201) out.set(host = i, []);
+    else out.get(host).push(w);
+  });
+  return out;
+}
 /** Цели DO_JUMP после вставки, удаления и перестановки точек. */
 function remapJumps(old, now) {
   const oldBy = new Map(old.map(w => [w.uid, w])), idx = new Map(now.map((w, i) => [w.uid, i]));
@@ -387,6 +398,6 @@ function packDecode(b) {
   return { top, low };
 }
 
-const api = { packCell, packDecode, CMDS, FORMATS, UNITS, DZ, cmdName, cmdColor, hasCoords, hasPos, uid, wp, mod, clamp, dist, bearing, dest, pathLength, formatCoord, parseCoord, formatAngle, parseAngle, formatDist, formatTime, groundSpeed, fitZones, findPath, samplePath, withAltitudes, buildAB, stats, weatherBadge, remapJumps, buildFile, parseFile, demTile, demDecode, demSample, demTilesAround };
+const api = { actionsAt, packCell, packDecode, CMDS, FORMATS, UNITS, DZ, cmdName, cmdColor, hasCoords, hasPos, uid, wp, mod, clamp, dist, bearing, dest, pathLength, formatCoord, parseCoord, formatAngle, parseAngle, formatDist, formatTime, groundSpeed, fitZones, findPath, samplePath, withAltitudes, buildAB, stats, weatherBadge, remapJumps, buildFile, parseFile, demTile, demDecode, demSample, demTilesAround };
 if (typeof module !== 'undefined') module.exports = api; else root.Core = api;
 })(this);

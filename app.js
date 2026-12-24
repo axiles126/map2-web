@@ -70,7 +70,7 @@ function setLayer(id, remember = true) {
   if (remember) { S.layer = id; save(); }
 }
 const shapes = L.layerGroup().addTo(map);
-const icon = (text, color, size, sel) => L.divIcon({ className: '', iconSize: [size, size], html: h('div', { class: 'pin' + (sel ? ' sel' : ''), style: `width:${size}px;height:${size}px;background:${color}` }, text) });
+const icon = (text, color, size, sel, count) => L.divIcon({ className: '', iconSize: [size, size], html: h('div', { class: 'pin' + (sel ? ' sel' : ''), style: `width:${size}px;height:${size}px;background:${color}` }, text, count > 0 && h('b', { title: 'Действий в точке: ' + count }, count)) });
 const tip = (layer, text) => layer.bindTooltip(h('span', {}, text), { permanent: true, direction: 'top', offset: [0, -12], className: 'name' });
 const latlng = e => { const p = e.target.getLatLng().wrap(); return { lat: p.lat, lon: p.lng }; };
 
@@ -98,11 +98,12 @@ function drawMap() {
     tip(L.marker([k.lat, k.lon], { icon: icon(red ? '!' : '', k.color, 22), draggable: !k.locked }), k.name)
       .on('click', () => markerDialog(k)).on('dragend', e => { Object.assign(k, latlng(e)); commit(); }).addTo(shapes);
   }
-  L.marker(hp, { icon: icon('H', '#16a34a', 30), draggable: true, zIndexOffset: 2000 })
+  const acts = C.actionsAt(m.wps);
+  L.marker(hp, { icon: icon('H', '#16a34a', 30, false, acts.get(-1).length), draggable: true, zIndexOffset: 2000 })
     .on('click', homeDialog).on('dragend', e => { Object.assign(m.home, latlng(e)); commit(); refreshHomeAlt(); }).addTo(shapes);
   m.wps.forEach((w, i) => {
     if (!C.hasPos(w)) return;
-    L.marker([w.lat, w.lon], { icon: icon(i + 1, C.cmdColor(w.cmd), 26, w.uid === selected), draggable: true, zIndexOffset: 1000 })
+    L.marker([w.lat, w.lon], { icon: icon(i + 1, C.cmdColor(w.cmd), 26, w.uid === selected, (acts.get(i) || []).length), draggable: true, zIndexOffset: 1000 })
       .on('click', () => wpDialog(w)).on('dragend', e => { Object.assign(w, latlng(e)); commit(); }).addTo(shapes);
   });
 }
@@ -181,35 +182,69 @@ function homeDialog() {
     ['Высота земли', async () => { const p = c.value(); if (!p) return invalid(); const g = await elevations(p); if (g) alt.input.value = g[0].toFixed(1); else toast('Высоту получить не удалось'); return false; }],
     ['Сохранить', () => { const p = c.value(), a = alt.value(); if (!p || a === null) return invalid(); m.home = { lat: p[0][0], lon: p[0][1], alt: a }; commit(); }, 'main']]);
 }
-function wpDialog(w) {
+const isAction = w => !C.hasCoords(w.cmd) || w.cmd === 201;
+const byUid = uid => mission().wps.find(x => x.uid === uid);
+/** Новое действие после точки hostUid и её прежних действий; без точки — в конец. Отмена его убирает. */
+function addAction(hostUid, cmd) {
+  const wps = mission().wps, i = wps.findIndex(x => x.uid === hostUid), w = C.wp(cmd);
+  const at = i < 0 ? wps.length : i + 1 + C.actionsAt(wps).get(i).length;
+  setWps([...wps.slice(0, at), w, ...wps.slice(at)]);
+  wpDialog(w, { back: hostUid, fresh: true });
+}
+/** back — точка, к которой вернуться после окна действия; fresh — действие ещё не сохранено. */
+function wpDialog(w, { back, fresh } = {}) {
   selected = w.uid; drawMap();
-  let cmd = w.cmd, frame = w.frame, p = w.p.slice(), alt, c, params;
-  const body = h('div', { style: 'display:flex;flex-direction:column;gap:10px' });
-  const at = C.hasPos(w) ? [w.lat, w.lon] : [map.getCenter().wrap().lat, map.getCenter().wrap().lng];
+  const action = isAction(w), index = mission().wps.indexOf(w), acts = C.actionsAt(mission().wps).get(index) || [];
+  let cmd = w.cmd, frame = w.frame, p = w.p.slice(), height = w.alt, alt, c, params, saved = false, leave = false;
+  const body = h('div', { style: 'display:flex;flex-direction:column;gap:10px' }), host = byUid(back);
+  const near = host || w, at = C.hasPos(near) ? [near.lat, near.lon] : [map.getCenter().wrap().lat, map.getCenter().wrap().lng];
+  const option = (k, v) => h('option', { value: k, selected: +k === cmd }, v[0] + ' — ' + v[3]);
+  const store = () => {
+    const point = c && c.value(), a = alt && alt.value(), vals = params.map((x, i) => x ? x.value() : p[i]);
+    if ((c && !point) || (alt && a === null) || vals.includes(null)) return invalid();
+    setWps(mission().wps.map(x => x.uid !== w.uid ? x : { ...x, cmd, frame, p: vals, ...(c ? { lat: point[0][0], lon: point[0][1], alt: a } : {}) }));
+    return saved = true;
+  };
+  const leaveTo = f => { if (store() === false) return draw(); leave = true; d.close(); f(); };
   const draw = () => {
     const known = C.CMDS[cmd] || [C.cmdName(cmd), '', 1, 'Неизвестная команда, сохранится как есть', ['P1', 'P2', 'P3', 'P4']];
-    const list = { ...C.CMDS }; if (!list[cmd]) list[cmd] = known;
-    const sel = h('select', { onchange: () => { cmd = +sel.value; p = (C.CMDS[cmd] ? C.CMDS[cmd][5] : w.p).slice(); draw(); } }, Object.entries(list).map(([k, v]) => h('option', { value: k, selected: +k === cmd }, v[0])));
+    const own = Object.entries(C.CMDS).filter(([k]) => action === (!C.hasCoords(+k) || +k === 201));
+    if (!C.CMDS[cmd]) own.unshift([cmd, known]);
+    const extra = action ? [] : Object.entries(C.CMDS).filter(([k]) => !C.hasCoords(+k) || +k === 201);
+    const sel = h('select', { onchange: () => {
+      const k = +sel.value;
+      if (extra.some(([x]) => +x === k)) return leaveTo(() => addAction(w.uid, k)); // точка остаётся, действие добавляется к ней
+      cmd = k; p = (C.CMDS[cmd] ? C.CMDS[cmd][5] : w.p).slice(); draw();
+    } }, own.map(([k, v]) => option(k, v)), extra.length > 0 && h('optgroup', { label: 'Добавить действие в этой точке' }, extra.map(([k, v]) => option(k, v))));
     alt = c = null;
-    const parts = [field('Команда', sel), hint(known[3])];
+    const parts = [field(action ? 'Действие' : 'Команда', sel)];
     if (known[2]) {
-      alt = num('Высота, м', w.alt, -500, 9000); c = coordFields([['Точка', at]]);
-      parts.push(chips({ 3: 'Над Home', 0: 'Над морем', 10: 'Над землёй' }, frame, k => { frame = +k; w.alt = alt.value() ?? w.alt; draw(); }), alt.el, c.el);
+      alt = num('Высота, м', height, -500, 9000, v => { if (v !== null) height = v; }); c = coordFields([['Точка', at]]);
+      parts.push(chips({ 3: 'Над Home', 0: 'Над морем', 10: 'Над землёй' }, frame, k => { frame = +k; draw(); }), alt.el, c.el);
     }
     params = known[4].map((n, i) => n ? num(n, p[i], -1e6, 1e6) : null);
     const shown = params.filter(Boolean).map(x => x.el);
     for (let i = 0; i < shown.length; i += 2) parts.push(h('div', { class: 'row' }, shown.slice(i, i + 2)));
+    if (!action) parts.push(h('h3', {}, `ДЕЙСТВИЯ В ТОЧКЕ (${acts.length})`),
+      ...acts.map(x => h('div', { class: 'item' }, h('div', { onclick: () => leaveTo(() => wpDialog(byUid(x.uid), { back: w.uid })) }, C.cmdName(x.cmd), h('small', {}, (C.CMDS[x.cmd] || [])[3] || '')))),
+      btn('+ Действие', () => leaveTo(() => addAction(w.uid, 206))));
     body.replaceChildren(...parts);
   };
+  const remove = () => {
+    const gone = new Set([w.uid, ...(action ? [] : acts.map(x => x.uid))]), drop = () => { saved = true; setWps(mission().wps.filter(x => !gone.has(x.uid))); };
+    if (gone.size === 1) return drop();
+    // Без точки её действия сработали бы в соседней, поэтому удаляем их вместе
+    confirmBox(`Удалить точку ${index + 1}?`, `Вместе с ней удалятся действия: ${gone.size - 1}.`, 'Удалить', drop);
+  };
   draw();
-  const d = dialog('Точка ' + (mission().wps.indexOf(w) + 1), [body], [
-    ['Удалить', () => setWps(mission().wps.filter(x => x !== w)), 'bad'],
-    ['Сохранить', () => {
-      const point = c && c.value(), a = alt && alt.value(), vals = params.map((x, i) => x ? x.value() : p[i]);
-      if ((c && !point) || (alt && a === null) || vals.includes(null)) return invalid();
-      setWps(mission().wps.map(x => x !== w ? x : { ...w, cmd, frame, p: vals, ...(c ? { lat: point[0][0], lon: point[0][1], alt: a } : {}) }));
-    }, 'main']]);
-  d.addEventListener('close', () => { selected = null; drawMap(); });
+  const where = host ? ` в точке ${mission().wps.indexOf(host) + 1}` : '';
+  const d = dialog(action ? 'Действие' + where : 'Точка ' + (index + 1), [body], [['Удалить', remove, 'bad'], ['Сохранить', () => store(), 'main']]);
+  d.addEventListener('close', () => {
+    if (fresh && !saved) setWps(mission().wps.filter(x => x.uid !== w.uid));
+    if (leave) return;
+    selected = null; drawMap();
+    if (back && byUid(back)) wpDialog(byUid(back));
+  });
 }
 const COLORS = ['#0284c7', '#16a34a', '#eab308', '#a855f7', '#ef4444'];
 const swatches = (cur, f) => h('div', { class: 'wrap' }, COLORS.map(c => h('button', { type: 'button', class: 'sw' + (c === cur ? ' on' : ''), style: 'background:' + c, 'aria-label': 'Цвет ' + c, onclick: e => { f(c); [...e.target.parentNode.children].forEach(x => x.classList.toggle('on', x === e.target)); } })));
@@ -511,7 +546,7 @@ const go = (lat, lon) => { if (innerWidth < 760) closePanel(); map.setView([lat,
 const move = (i, d) => { const a = mission().wps.slice(), j = i + d; if (!a[j]) return; [a[i], a[j]] = [a[j], a[i]]; setWps(a); };
 const PANELS = {
   mission() {
-    const m = mission(), s = getStats();
+    const m = mission(), s = getStats(), acts = C.actionsAt(m.wps);
     const sel = h('select', { onchange: () => { S.active = sel.value; commit(); fit(); } }, S.missions.map(x => h('option', { value: x.id, selected: x.id === m.id }, x.name)));
     const alt = num('Высота новых точек, м', S.alt, 1, 9000, v => { if (v !== null) { S.alt = v; save(); } });
     const rename = () => { const i = h('input', { value: m.name, maxLength: 60 }); dialog('Название миссии', [i], [['Сохранить', () => { m.name = i.value.trim() || m.name; commit(); }, 'main']]); };
@@ -524,10 +559,10 @@ const PANELS = {
       h('h3', {}, 'НОВЫЕ ТОЧКИ'), chips({ 3: 'Над Home', 0: 'Над морем', 10: 'Над землёй' }, S.frame, k => { S.frame = +k; commit(); }), alt.el,
       h('h3', {}, `МАРШРУТ (${m.wps.length})`),
       h('div', { class: 'item' }, h('span', { class: 'num', style: 'background:#16a34a' }, 'H'), h('div', { onclick: homeDialog }, 'Home', h('small', {}, `${Math.round(m.home.alt)} м над морем`)), btn('Где', () => go(m.home.lat, m.home.lon))),
-      m.wps.map((w, i) => h('div', { class: 'item' }, h('span', { class: 'num', style: 'background:' + C.cmdColor(w.cmd) }, i + 1),
-        h('div', { onclick: () => wpDialog(w) }, C.cmdName(w.cmd), h('small', {}, C.hasCoords(w.cmd) ? `${Math.round(w.alt)} м ${{ 0: 'над морем', 10: 'над землёй' }[w.frame] || 'над Home'}` : (C.CMDS[w.cmd] || [])[3] || '')),
+      m.wps.map((w, i) => h('div', { class: 'item' + (C.hasPos(w) || w.cmd === 20 ? '' : ' sub') }, h('span', { class: 'num', style: 'background:' + C.cmdColor(w.cmd) }, i + 1),
+        h('div', { onclick: () => wpDialog(w) }, C.cmdName(w.cmd), (acts.get(i) || []).length > 0 && h('b', { class: 'count' }, acts.get(i).length), h('small', {}, C.hasCoords(w.cmd) ? `${Math.round(w.alt)} м ${{ 0: 'над морем', 10: 'над землёй' }[w.frame] || 'над Home'}` : (C.CMDS[w.cmd] || [])[3] || '')),
         h('button', { onclick: () => move(i, -1), disabled: !i, 'aria-label': 'Выше' }, '↑'), h('button', { onclick: () => move(i, 1), disabled: i === m.wps.length - 1, 'aria-label': 'Ниже' }, '↓'))),
-      h('div', { class: 'wrap' }, btn('+ Команда', () => { const w = C.wp(178); setWps([...m.wps, w]); wpDialog(w); }), btn('+ RTL', () => setWps([...m.wps, C.wp(20)])),
+      h('div', { class: 'wrap' }, btn('+ Команда', () => addAction(null, 178)), btn('+ RTL', () => setWps([...m.wps, C.wp(20)])),
         m.wps.length > 0 && btn('Очистить', () => confirmBox('Очистить маршрут?', 'Все точки этой миссии будут удалены.', 'Очистить', () => setWps([])), 'bad'))];
   },
   markers() {
