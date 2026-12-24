@@ -76,14 +76,21 @@ with sync_playwright() as p:
     pg.touchscreen.tap(80, 600); pg.wait_for_selector('dialog'); B('Маршрут сюда').click(); shot('3-route')
     B('Построить').click(); pg.wait_for_selector('text=Обойдено меток'); shot('4-report'); B('Показать на карте').click(); shot('5-built')
     m = act(); assert m['name'].startswith('К метке') and m['wps'][0]['cmd'] == 22 and m['wps'][-1]['cmd'] == 20 and abs(m['home']['alt'] - 180) < .1, m
-    B('Меню').click(); shot('6-menu')
+    # по меткам: от второй к первой
+    B('Меню').click(); shot('6-menu'); n = len(state()['missions']); keep = state()['active']; B('Маршрут по меткам').click(); names = [k['name'] for k in state()['markers']]
+    pg.get_by_label('Откуда').select_option(label=names[1]); pg.locator('.picks button').first.click(); shot('22-chain'); B('Построить').click(); pg.wait_for_selector('text=Путь'); B('Показать на карте').click()
+    a = act(); assert a['name'] == f'{names[1]} → {names[0]}' and abs(a['home']['lat'] - state()['markers'][1]['lat']) < 1e-9 and a['wps'][-1]['cmd'] == 20, a
+    # змейка
+    B('Змейка').click(); [(pg.touchscreen.tap(x, y), pg.wait_for_timeout(120)) for x, y in [(100, 250), (320, 230), (300, 480), (90, 520)]]; shot('23-area'); B('Готово (4)').click(); shot('24-snake'); B('Построить').click(); pg.wait_for_selector('text=Путь 1', timeout=9000) if False else pg.wait_for_selector('text=Показать на карте'); shot('25-snake'); B('Показать на карте').click(); shot('26-snake')
+    assert act()['name'] == 'Змейка 1' and len(act()['wps']) > 10 and not pg.locator('#drawbar').is_visible() and len(state()['missions']) == n + 2
+    pg.evaluate("id => { S.active = id; commit(); fit(); }", keep); B('Меню').click()
     with pg.expect_download() as d: B('Сохранить файл').click()
     path = d.value.path(); txt = open(path).read(); assert txt.startswith('QGC WPL 110'); print(d.value.suggested_filename); print(txt[:260])
     n = len(state()['missions']); pg.locator('input[type=file]').set_input_files({'name': 'полёт.waypoints', 'mimeType': 'text/plain', 'buffer': txt.encode()}); pg.wait_for_timeout(300)
     assert len(state()['missions']) == n + 1 and act()['name'] == 'полёт' and len(act()['wps']) == len(m['wps'])
     B('График высот').click(); pg.wait_for_selector('.chart svg'); bb = pg.locator('.chart svg').bounding_box(); pg.touchscreen.tap(bb['x'] + bb['width'] * .4, bb['y'] + 90); assert 'над землёй' in pg.locator('.read').inner_text(); shot('21-chart'); B('Закрыть').last.click()
-    B('Маршрут A → B').click(); shot('7-ab'); pg.get_by_label('Точка B').fill('ерунда'); B('Создать').click(); assert pg.locator('dialog').count() == 1
-    pg.get_by_label('Точка B').fill('36U UA 25000 92000'); B('Создать').click(); pg.wait_for_timeout(300); assert pg.locator('dialog').count() == 0; assert act()['wps'][0]['cmd'] == 22
+    B('Маршрут A → B').click(); pg.get_by_label('Точка A: взять из меток').select_option(label=names[1]); assert pg.get_by_label('Точка A', exact=True).input_value().startswith('36U'); pg.get_by_label('Точка A: взять из меток').select_option('home'); shot('7-ab'); pg.get_by_label('Точка B', exact=True).fill('ерунда'); B('Создать').click(); assert pg.locator('dialog').count() == 1
+    pg.get_by_label('Точка B', exact=True).fill('36U UA 25000 92000'); B('Создать').click(); pg.wait_for_timeout(300); assert pg.locator('dialog').count() == 0; assert act()['wps'][0]['cmd'] == 22
     B('МЕТКИ').click(); shot('8-markers'); B('ПОГОДА').click(); shot('9-weather')
     B('КОМПАС').click(); B('Тысячные 60-00').click(); pg.get_by_placeholder('Например 36-00').fill('15-00'); B('Задать').click(); assert abs(state()['az'] - 90) < 1e-6; shot('10-compass')
     B('МИССИЯ').click(); shot('10b'); print(errors, pg.locator('.item').count()); pg.locator('.item small').nth(2).click(timeout=4000); shot('11-wp'); pg.locator('dialog select').select_option('19'); pg.get_by_label('Время, с').fill('30'); B('Сохранить').click(); assert act()['wps'][1]['cmd'] == 19 and act()['wps'][1]['p'][0] == 30

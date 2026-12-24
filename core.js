@@ -242,6 +242,47 @@ function withAltitudes(points, corners, ground, homeGround, agl, maxSpeed) {
     }
   }
 }
+/** Курс самой длинной стороны площади. */
+function longestSide(area) {
+  let best = [0, 0];
+  area.forEach((a, i) => { const b = area[(i + 1) % area.length], d = dist(a, b); if (d > best[0]) best = [d, bearing(a, b)]; });
+  return best[1] % 180;
+}
+/** Змейка: проходы через gap метров по курсу course внутри многоугольника, мимо зон. Начинается с ближнего к start угла. */
+function snake(area, gap, course, zones, start) {
+  const mLat = 111320, o = area[0], mLon = mLat * Math.cos(rad(o[0])), s = Math.sin(rad(course)), c = Math.cos(rad(course));
+  // u — вдоль прохода, v — поперёк
+  const to = p => { const x = (p[1] - o[1]) * mLon, y = (p[0] - o[0]) * mLat; return [x * s + y * c, x * c - y * s]; };
+  const from = (u, v) => [o[0] + (u * c - v * s) / mLat, o[1] + (u * s + v * c) / mLon];
+  const pts = area.map(to), zs = zones.map(z => [...to([z.lat, z.lon]), z.r * 1.06]);
+  const lo = Math.min(...pts.map(p => p[1])), hi = Math.max(...pts.map(p => p[1])), n = Math.max(1, Math.ceil((hi - lo) / gap - 0.05)), first = lo + (hi - lo - (n - 1) * gap) / 2;
+  if (n > 500) return null;
+  const rows = [];
+  for (let k = 0; k < n; k++) {
+    const v = first + k * gap, cut = [];
+    pts.forEach((a, i) => { const b = pts[(i + 1) % pts.length]; if ((a[1] > v) !== (b[1] > v)) cut.push(a[0] + (v - a[1]) / (b[1] - a[1]) * (b[0] - a[0])); });
+    cut.sort((a, b) => a - b);
+    let parts = [];
+    for (let i = 0; i + 1 < cut.length; i += 2) parts.push([cut[i], cut[i + 1]]);
+    for (const [zu, zv, r] of zs) if (Math.abs(v - zv) < r) {
+      const q = Math.sqrt(r * r - (v - zv) ** 2), a = zu - q, b = zu + q;
+      parts = parts.flatMap(([x, y]) => b <= x || a >= y ? [[x, y]] : [[x, a], [b, y]].filter(([g, t]) => t > g));
+    }
+    parts = parts.filter(([x, y]) => y - x >= 5);
+    if (parts.length) rows.push([v, parts]);
+  }
+  const walk = (list, back) => list.flatMap(([v, parts], k) => {
+    const rev = back !== (k % 2 === 1), line = parts.flatMap(([x, y]) => [from(x, v), from(y, v)]);
+    return rev ? line.reverse() : line;
+  });
+  if (!rows.length) return [];
+  return [rows, rows.slice().reverse()].flatMap(r => [walk(r, false), walk(r, true)]).sort((a, b) => dist(start, a[0]) - dist(start, b[0]))[0];
+}
+/** Площадь многоугольника, м². */
+function areaOf(area) {
+  const mLat = 111320, mLon = mLat * Math.cos(rad(area[0][0]));
+  return Math.abs(area.reduce((s, a, i) => { const b = area[(i + 1) % area.length]; return s + (a[1] - area[0][1]) * mLon * (b[0] - area[0][0]) * mLat - (b[1] - area[0][1]) * mLon * (a[0] - area[0][0]) * mLat; }, 0)) / 2;
+}
 function betweenPoints(path, steps) {
   const at = [0];
   for (let i = 1; i < path.length; i++) at.push(at[i - 1] + dist(path[i - 1], path[i]));
@@ -457,6 +498,6 @@ function packDecode(b) {
   return { top, low };
 }
 
-const api = { profilePath, profile, flightAt, ticks, actionsAt, packCell, packDecode, CMDS, FORMATS, UNITS, DZ, cmdName, cmdColor, hasCoords, hasPos, uid, wp, mod, clamp, dist, bearing, dest, pathLength, formatCoord, parseCoord, formatAngle, parseAngle, formatDist, formatTime, groundSpeed, fitZones, findPath, samplePath, withAltitudes, buildAB, stats, weatherBadge, remapJumps, buildFile, parseFile, demTile, demDecode, demSample, demTilesAround };
+const api = { snake, longestSide, areaOf, profilePath, profile, flightAt, ticks, actionsAt, packCell, packDecode, CMDS, FORMATS, UNITS, DZ, cmdName, cmdColor, hasCoords, hasPos, uid, wp, mod, clamp, dist, bearing, dest, pathLength, formatCoord, parseCoord, formatAngle, parseAngle, formatDist, formatTime, groundSpeed, fitZones, findPath, samplePath, withAltitudes, buildAB, stats, weatherBadge, remapJumps, buildFile, parseFile, demTile, demDecode, demSample, demTilesAround };
 if (typeof module !== 'undefined') module.exports = api; else root.Core = api;
 })(this);

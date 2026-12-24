@@ -40,7 +40,7 @@ const LAYERS = {
   ua: ['Офлайн', null, 0, '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>, <a href="https://protomaps.com">Protomaps</a>', false],
 };
 const S = load();
-let mode = 'pan', tab = null, me = null, selected = null, compassOn = false, busy = false, demText = '', saveFailed = false;
+let area = [], mode = 'pan', tab = null, me = null, selected = null, compassOn = false, busy = false, demText = '', saveFailed = false;
 const mission = () => S.missions.find(m => m.id === S.active);
 const homePos = () => [mission().home.lat, mission().home.lon];
 function save() {
@@ -76,6 +76,10 @@ const latlng = e => { const p = e.target.getLatLng().wrap(); return { lat: p.lat
 
 function drawMap() {
   shapes.clearLayers();
+  if (area.length) {
+    L.polygon(area, { color: '#a855f7', weight: 3, fillOpacity: .15, interactive: false }).addTo(shapes);
+    area.forEach((p, i) => L.marker(p, { icon: icon('', '#a855f7', 20), draggable: true, zIndexOffset: 3000 }).on('dragend', e => { const q = latlng(e); area[i] = [q.lat, q.lon]; drawMap(); }).addTo(shapes));
+  }
   const m = mission(), hp = homePos();
   for (const k of S.markers) if (k.r > 0) L.circle([k.lat, k.lon], { radius: k.r, color: '#ef4444', weight: 2, fillOpacity: .12, interactive: false }).addTo(shapes);
   if (S.ray) L.polyline([hp, C.dest(hp, S.az, 3000)], { color: '#f59e0b', weight: 3, dashArray: '8 6', interactive: false }).addTo(shapes);
@@ -111,6 +115,7 @@ map.on('click', e => {
   const { lat, lng: lon } = e.latlng.wrap(), m = mission();
   if (mode === 'wp') setWps([...m.wps, C.wp(16, { lat, lon, alt: S.alt, frame: S.frame })]);
   else if (mode === 'marker') { S.markers.push({ uid: C.uid(), lat, lon, name: nextMarkerName(), color: S.color, r: 0, locked: false }); commit(); }
+  else if (mode === 'area') { area.push([lat, lon]); drawMap(); drawAreaBar(); }
   else if (mode === 'home') { m.home.lat = lat; m.home.lon = lon; mode = 'pan'; commit(); refreshHomeAlt(); }
 });
 const nextMarkerName = () => 'Метка ' + (Math.max(0, ...S.markers.map(k => +(/^Метка (\d+)$/.exec(k.name) || [])[1] || 0)) + 1);
@@ -123,7 +128,7 @@ function fit() {
 // ── верхняя панель и строка состояния ──
 function drawTop() {
   const b = (t, on, f, title) => h('button', { class: on ? 'on' : '', onclick: f, title, 'aria-pressed': String(!!on) }, t);
-  const pick = k => () => { mode = mode === k ? 'pan' : k; drawTop(); if (mode !== 'pan') toast({ wp: 'Нажимай на карту: добавятся точки маршрута', marker: 'Нажимай на карту: добавятся метки', home: 'Нажми на карту: туда встанет Home' }[mode]); };
+  const pick = k => () => { if (mode === 'area') snakeStop(); mode = mode === k ? 'pan' : k; drawTop(); if (mode !== 'pan') toast({ wp: 'Нажимай на карту: добавятся точки маршрута', marker: 'Нажимай на карту: добавятся метки', home: 'Нажми на карту: туда встанет Home' }[mode]); };
   $('#top').replaceChildren(
     h('button', { onclick: () => openTab(tab || 'mission'), 'aria-label': 'Меню' }, '☰'),
     b('ТОЧКА', mode === 'wp', pick('wp')), b('МЕТКА', mode === 'marker', pick('marker')), b('HOME', mode === 'home', pick('home')),
@@ -153,14 +158,18 @@ function num(label, v, min, max, onChange) {
 }
 const chips = (options, cur, f) => h('div', { class: 'wrap' }, Object.entries(options).map(([k, v]) => btn(Array.isArray(v) ? v[0] : v, () => f(k), String(cur) === k ? 'on' : '')));
 /** Координата с выбором формата; общий выбор на все поля окна. */
-function coordFields(list) {
+function coordFields(list, choose) {
   const points = list.map(([, p]) => p.slice()), okay = list.map(() => true), box = h('div', { style: 'display:flex;flex-direction:column;gap:8px' });
   const draw = () => box.replaceChildren(chips(C.FORMATS, S.fmt, k => { S.fmt = k; save(); drawStatus(); okay.fill(true); draw(); }),
     ...list.map(([label], i) => {
       const input = h('input', { value: C.formatCoord(points[i], S.fmt), autocomplete: 'off', autocapitalize: 'characters', spellcheck: false, oninput: () => {
         const p = C.parseCoord(input.value, S.fmt); okay[i] = !!p; if (p) points[i] = p; input.classList.toggle('wrong', !p);
       } });
-      return field(label, input);
+      const take = choose && h('select', { 'aria-label': label + ': взять из меток', onchange: () => {
+        const k = take.value === 'home' ? mission().home : S.markers.find(x => x.uid === take.value); if (!k) return;
+        points[i] = [k.lat, k.lon]; okay[i] = true; input.value = C.formatCoord(points[i], S.fmt); input.classList.remove('wrong');
+      } }, h('option', { value: '' }, 'Взять из меток…'), h('option', { value: 'home' }, 'Home'), S.markers.map(x => h('option', { value: x.uid }, x.name)));
+      return h('div', { class: 'pick' }, field(label, input), take);
     }), hint(C.FORMATS[S.fmt][1]));
   draw();
   return { el: box, value: () => okay.every(Boolean) ? points : null };
@@ -267,57 +276,119 @@ function markerDialog(k) {
 }
 
 // ── маршруты ──
-const zonesFor = except => S.markers.filter(k => k !== except && k.r > 0).map(k => ({ lat: k.lat, lon: k.lon, r: k.r + S.weather.wind * 3, name: k.name })); // запас на снос в повороте
+const zonesFor = (except = []) => S.markers.filter(k => !except.includes(k) && k.r > 0).map(k => ({ lat: k.lat, lon: k.lon, r: k.r + S.weather.wind * 3, name: k.name })); // запас на снос в повороте
 const check = (text, on) => { const i = h('input', { type: 'checkbox', checked: on }); return { el: h('label', { class: 'check' }, i, h('span', {}, text)), get on() { return i.checked; } }; };
 const blockedText = () => S.weather.wind >= S.craft.speed ? 'Ветер не слабее скорости борта: против него не долететь.' : 'Метки перекрыли проход. Уменьши радиус облёта.';
 function abDialog() {
-  const hp = homePos(), c = coordFields([['Точка A', hp], ['Точка B', C.dest(hp, 45, 1000)]]);
+  const hp = homePos(), c = coordFields([['Точка A', hp], ['Точка B', C.dest(hp, 45, 1000)]], true);
   const alt = num('Высота над Home, м', S.alt, 1, 9000), steps = num('Пром. точек', 2, 0, 30);
   const t = check('Начать со взлёта (TAKEOFF)', true), l = check('Сесть в точке B (LAND)', false), r = check('Вернуться к Home (RTL)', true);
   dialog('Маршрут A → B', [hint('Заменит текущий маршрут и перенесёт Home в A. Метки с радиусом облёта обойдёт.'), c.el, h('div', { class: 'row' }, alt.el, steps.el), t.el, l.el, r.el], [
     ['Создать', async () => {
       const p = c.value(), a = alt.value(), n = steps.value(); if (!p || a === null || n === null) return invalid();
-      const z = C.fitZones(zonesFor(), p), w = S.weather, sp = S.craft.speed;
+      const ends = S.markers.filter(k => p.some(q => C.dist(q, [k.lat, k.lon]) < 2)); // метки, между которыми летим, не обходим
+      const z = C.fitZones(zonesFor(ends), p), w = S.weather, sp = S.craft.speed;
       const there = z.length ? C.findPath(p[0], p[1], z, sp, w.wind, w.dir) : p, back = z.length ? C.findPath(p[1], p[0], z, sp, w.wind, w.dir) : [p[1], p[0]];
       if (!there || !back) { toast(blockedText()); return false; }
       Object.assign(mission().home, { lat: p[0][0], lon: p[0][1] });
       setWps(C.buildAB(there, back, a, Math.round(n), { takeoff: t.on, land: l.on, rtl: r.on })); fit(); refreshHomeAlt();
     }, 'main']]);
 }
+const posOf = k => [k.lat, k.lon];
+const avoidHint = list => hint(list.length ? 'Обойдёт: ' + list.map(x => `${x.name} (${x.r} м)`).join(', ') + '. К радиусу добавится запас на снос ветром.' : 'Обходить нечего: у остальных меток не задан радиус облёта.');
+async function once(f) { if (busy) return false; busy = true; toast('Считаю…'); try { return await f(); } finally { busy = false; } }
+/** Маршрут по меткам: старт и метки в том порядке, в каком их нажали. */
 function routeDialog(k) {
-  const avoid = S.markers.filter(x => x !== k && x.r > 0), agl = num('Высота над землёй, м', S.alt, 10, 1000), back = check('Вернуться к Home, тоже в обход', true);
-  dialog('Маршрут к «' + k.name + '»', [hint('Создаст новую миссию от Home до метки. Текущая сохранится. Ветер и рельеф подставятся сами.'), agl.el,
-    hint('Деревья, здания и провода в рельеф не входят.'),
-    hint(avoid.length ? 'Обойдёт: ' + avoid.map(x => `${x.name} (${x.r} м)`).join(', ') + '. К радиусу добавится запас на снос ветром.' : 'Обходить нечего: у меток не задан радиус облёта.'), back.el], [
-    ['Построить', async () => {
+  if (!S.markers.length) return toast('Сначала поставь метку на карту');
+  const picked = k ? [k] : [], list = h('div', { class: 'picks' }), note = h('div', {});
+  const start = h('select', { onchange: () => { const i = picked.indexOf(from()); if (i >= 0) picked.splice(i, 1); draw(); } }, h('option', { value: '' }, 'Home'), S.markers.map(x => h('option', { value: x.uid }, x.name)));
+  const from = () => S.markers.find(x => x.uid === start.value) || null;
+  const agl = num('Высота над землёй, м', S.alt, 10, 1000), back = check('Вернуться к старту, тоже в обход', true);
+  const draw = () => {
+    list.replaceChildren(...S.markers.filter(x => x !== from()).map(x => {
+      const n = picked.indexOf(x);
+      return h('button', { type: 'button', class: n < 0 ? '' : 'on', 'aria-pressed': String(n >= 0), onclick: () => { if (n < 0) picked.push(x); else picked.splice(n, 1); draw(); } }, h('b', {}, n < 0 ? '+' : n + 1), ' ', x.name);
+    }));
+    note.replaceChildren(h('p', { class: 'read' }, [from() ? from().name : 'Home', ...picked.map(x => x.name)].join(' → ')), from() && hint('Home новой миссии встанет на эту метку.'),
+      avoidHint(S.markers.filter(x => x.r > 0 && x !== from() && !picked.includes(x))));
+    for (const e of [...note.childNodes]) if (e.nodeType === 3) e.remove();
+  };
+  draw();
+  dialog('Маршрут по меткам', [field('Откуда', start), h('span', { class: 'dim' }, 'Куда: нажимай метки по порядку'), list, note, agl.el, hint('Создаст новую миссию, текущая сохранится. Ветер и рельеф подставятся сами. Деревья, здания и провода в рельеф не входят.'), back.el], [
+    ['Построить', () => {
       const a = agl.value(); if (a === null) return invalid();
-      if (busy) return false;
-      busy = true; toast('Считаю…');
-      try { return await buildRoute(k, a, back.on); } finally { busy = false; }
+      if (!picked.length) { toast('Выбери хотя бы одну метку'); return false; }
+      const st = from(), stops = [st ? posOf(st) : homePos(), ...picked.map(posOf)];
+      if (stops.some((p, i) => i && C.dist(stops[i - 1], p) < 30)) { toast('Соседние точки ближе 30 м друг к другу'); return false; }
+      const name = (st ? st.name + ' → ' : 'К метке ') + picked.map(x => x.name).join(' → ');
+      return once(() => buildRoute(stops, a, back.on, name.slice(0, 60), [st, ...picked]));
     }, 'main']]);
 }
-async function buildRoute(k, agl, wantBack) {
-  const m = mission(), hp = homePos(), tp = [k.lat, k.lon], warn = [];
-  if (C.dist(hp, tp) < 30) { toast('Метка стоит прямо на Home'); return false; }
+/** Маршрут через stops в обход меток с радиусом, кроме except. */
+async function buildRoute(stops, agl, wantBack, name, except = [], area = null) {
+  const m = mission(), hp = stops[0], warn = [];
   if (!S.weather.manual && !(await fetchWeather(hp))) warn.push(S.weather.loaded ? 'Погоду обновить не удалось, взята прошлая.' : 'Погоды нет: ветер не учтён.');
-  const w = S.weather, sp = S.craft.speed, z = C.fitZones(zonesFor(k), [hp, tp]);
-  const small = z.filter(x => x.reduced).map(x => x.name), dropped = zonesFor(k).filter(x => !z.some(y => y.lat === x.lat && y.lon === x.lon)).map(x => x.name);
-  if (small.length + dropped.length) warn.push('Слишком близко к Home или к цели, радиус облёта уменьшен: ' + [...small, ...dropped].join(', ') + '.');
-  const there = C.findPath(hp, tp, z, sp, w.wind, w.dir), back = wantBack ? C.findPath(tp, hp, z, sp, w.wind, w.dir) : [];
-  if (!there || !back) { dialog('Маршрут не построен', [hint(blockedText())], [], 'Понятно'); return; }
-  const { points, corners } = C.samplePath([...there, ...back.slice(1)], 50), ground = await elevations(points);
+  const w = S.weather, sp = S.craft.speed;
+  if (area) { // площадь режем уже с учётом свежего ветра
+    const line = C.snake(area.points, area.gap, area.course, zonesFor(except), hp);
+    if (!line) { toast('Проходов больше 500: увеличь шаг'); return false; }
+    if (!line.length) { toast('В площадь не помещается ни одного прохода: уменьши шаг или радиусы меток'); return false; }
+    stops = [hp, ...line];
+  }
+  const ends = area ? [hp] : stops, wanted = zonesFor(except), z = C.fitZones(wanted, ends);
+  const small = z.filter(x => x.reduced).map(x => x.name), dropped = wanted.filter(x => !z.some(y => y.lat === x.lat && y.lon === x.lon)).map(x => x.name);
+  if (small.length + dropped.length) warn.push('Слишком близко к точкам маршрута, радиус облёта уменьшен: ' + [...small, ...dropped].join(', ') + '.');
+  const path = [hp];
+  for (const [i, to] of [...stops.slice(1), ...(wantBack ? [hp] : [])].entries()) {
+    const at = i < stops.length - 1 ? stops[i] : stops[stops.length - 1];
+    if (C.dist(at, to) < 1) continue;
+    const leg = C.findPath(at, to, z, sp, w.wind, w.dir);
+    if (!leg) { dialog('Маршрут не построен', [hint(blockedText())], [], 'Понятно'); return; }
+    path.push(...leg.slice(1));
+  }
+  const { points, corners } = C.samplePath(path, Math.max(50, C.pathLength(path) / 6000)), ground = await elevations(points);
   if (!ground) warn.push('Рельефа нет: высота взята над Home, холмы не учтены.');
   const g = ground || points.map(() => m.home.alt), base = (g.low || g)[0], r = C.withAltitudes(points, corners, g, base, agl, sp + w.wind);
   const wps = [C.wp(22, r[0]), ...r.slice(1).map(x => C.wp(16, x))]; if (wantBack) wps.push(C.wp(20));
-  const nm = newMission('К метке ' + k.name, { ...m.home, alt: base }, wps);
+  const nm = newMission(name, { lat: hp[0], lon: hp[1], alt: base }, wps);
   S.missions.push(nm); S.active = nm.id; commit(); fit();
   const s = getStats();
   if (w.loaded && s.badge.level !== 'ok') warn.push('Погода: ' + s.badge.text + '.');
   if (s.range > 0 && s.reserve < 0) warn.push(`Дальности не хватает: нужно ${C.formatDist(s.round)}, расчётная ${C.formatDist(s.range)}.`);
+  if (wps.length > 700) warn.push(`В миссии ${wps.length} точек: проверь, сколько принимает твой полётный контроллер.`);
   if (!wantBack) warn.push('В конце нет посадки и возврата: добавь LAND или RTL.');
   const line = t => h('div', {}, t);
-  dialog(nm.name, [line(`Путь ${C.formatDist(s.total)}, время ${C.formatTime(s.time)}`), w.loaded && line(`Ветер ${Math.round(w.wind)} м/с, дует с ${C.formatAngle(w.dir, S.unit)}`),
-    line(`Высота над Home от ${Math.min(...r.map(x => x.alt))} до ${Math.max(...r.map(x => x.alt))} м`), line('Обойдено меток: ' + z.length), g.low && line('Высоты встроенные, с запасом вверх'), ...warn.map(t => h('div', { class: 'warn' }, t))], [], 'Показать на карте');
+  dialog(nm.name, [line(`Путь ${C.formatDist(s.total)}, время ${C.formatTime(s.time)}, точек ${wps.length}`), w.loaded && line(`Ветер ${Math.round(w.wind)} м/с, дует с ${C.formatAngle(w.dir, S.unit)}`),
+    line(`Высота над Home от ${Math.min(...r.map(x => x.alt))} до ${Math.max(...r.map(x => x.alt))} м`), z.length > 0 && line('Обойдено меток: ' + z.length), g.low && line('Высоты встроенные, с запасом вверх'), ...warn.map(t => h('div', { class: 'warn' }, t))], [], 'Показать на карте');
+}
+
+// ── змейка ──
+const drawBar = h('div', { id: 'drawbar', hidden: true });
+document.body.append(drawBar);
+function snakeStart() { area = []; mode = 'area'; if (innerWidth < 760) closePanel(); drawTop(); drawMap(); drawAreaBar(); toast('Нажимай на карту: углы площади по кругу'); }
+function snakeStop() { area = []; mode = 'pan'; drawTop(); drawMap(); drawAreaBar(); }
+function drawAreaBar() {
+  drawBar.hidden = mode !== 'area';
+  drawBar.replaceChildren(h('button', { onclick: snakeStop }, 'Отмена'), h('button', { disabled: !area.length, onclick: () => { area.pop(); drawMap(); drawAreaBar(); } }, '↶ Угол'),
+    h('button', { class: 'main', disabled: area.length < 3, onclick: snakeDialog }, `Готово (${area.length})`));
+}
+function snakeDialog() {
+  const pts = area.slice(), size = C.areaOf(pts), gap = num('Шаг между проходами, м', 50, 5, 5000, () => info()), agl = num('Высота над землёй, м', S.alt, 10, 1000), back = check('Вернуться к Home, тоже в обход', true);
+  let course = C.longestSide(pts); const text = h('p', { class: 'read' });
+  const dir = h('input', { value: C.formatAngle(course, S.unit), autocomplete: 'off', oninput: () => { const v = C.parseAngle(dir.value, S.unit); dir.classList.toggle('wrong', v === null); if (v !== null) course = v; info(v === null); } });
+  const info = bad => {
+    const g = gap.value(), line = g === null || bad === true ? null : C.snake(pts, g, course, zonesFor(), homePos());
+    text.textContent = `Площадь ${size < 1e4 ? Math.round(size) + ' м²' : (size / 1e4).toFixed(1).replace('.', ',') + ' га'}` + (line && line.length ? `, путь внутри ${C.formatDist(C.pathLength(line))}` : g !== null && !line ? ', проходов больше 500: увеличь шаг' : '');
+  };
+  info();
+  dialog('Змейка', [text, gap.el, field('Курс проходов', dir), hint('Сразу стоит вдоль самой длинной стороны: так меньше разворотов.'), agl.el, avoidHint(S.markers.filter(x => x.r > 0)), hint('Создаст новую миссию от Home, текущая сохранится. Рельеф и ветер подставятся сами.'), back.el], [
+    ['Построить', async () => {
+      const g = gap.value(), a = agl.value(); if (g === null || a === null || dir.classList.contains('wrong')) return invalid();
+      const n = S.missions.filter(x => x.name.startsWith('Змейка')).length + 1;
+      const ok = await once(() => buildRoute([homePos()], a, back.on, 'Змейка ' + n, [], { points: pts, gap: g, course }));
+      if (ok !== false) snakeStop();
+      return ok;
+    }, 'main']]);
 }
 
 // ── график высот ──
@@ -618,7 +689,7 @@ const PANELS = {
       h('div', { class: 'wrap' }, btn('Новая', () => { const n = newMission('Миссия ' + (S.missions.length + 1), m.home); S.missions.push(n); S.active = n.id; commit(); }), btn('Имя', rename),
         btn('Удалить', () => confirmBox('Удалить миссию?', `«${m.name}» пропадёт без возможности вернуть.`, 'Удалить', () => { S.missions = S.missions.filter(x => x !== m); if (!S.missions.length) S.missions.push(newMission('Миссия 1', m.home)); S.active = S.missions[0].id; commit(); fit(); }), 'bad')),
       h('div', { class: 'row' }, btn('Открыть файл', () => picker.click()), btn('Сохранить файл', saveFile)), hint('Файлы .waypoints открываются в Mission Planner и в приложении Map2.'),
-      h('div', { class: 'row' }, btn('Маршрут A → B', abDialog), btn('График высот', profileDialog)),
+      h('div', { class: 'row' }, btn('Маршрут по меткам', () => routeDialog()), btn('Маршрут A → B', abDialog)), h('div', { class: 'row' }, btn('Змейка', snakeStart), btn('График высот', profileDialog)),
       s.total > 0 && h('div', {}, `Путь ${C.formatDist(s.total)} · ${C.formatTime(s.time)}`, h('br'), s.range ? h('span', { class: s.reserve < 0 ? 'err' : 'dim' }, `Дальность ${C.formatDist(s.range)}, запас ${s.reserve < 0 ? '−' : ''}${C.formatDist(Math.abs(s.reserve))}`) : h('span', { class: 'err' }, 'Погода не позволяет лететь')),
       h('h3', {}, 'НОВЫЕ ТОЧКИ'), chips({ 3: 'Над Home', 0: 'Над морем', 10: 'Над землёй' }, S.frame, k => { S.frame = +k; commit(); }), alt.el,
       h('h3', {}, `МАРШРУТ (${m.wps.length})`),
@@ -678,7 +749,7 @@ if ('serviceWorker' in navigator && isSecureContext) {
   const sw = navigator.serviceWorker, had = !!sw.controller;
   let ready = false;
   const apply = () => { // не перезагружаем посреди ввода и скачивания
-    if (!ready || document.querySelector('dialog') || mapLoading || packLoading || busy || demText.startsWith('Скачиваю') || /INPUT|SELECT/.test(document.activeElement.tagName)) return;
+    if (!ready || mode === 'area' || document.querySelector('dialog') || mapLoading || packLoading || busy || demText.startsWith('Скачиваю') || /INPUT|SELECT/.test(document.activeElement.tagName)) return;
     ready = false;
     const c = map.getCenter();
     try { sessionStorage.setItem('map2-view', JSON.stringify([c.lat, c.lng, map.getZoom()])); } catch (e) { /* не страшно, откроется весь маршрут */ }

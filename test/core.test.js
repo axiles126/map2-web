@@ -71,3 +71,15 @@ test('график высот', () => {
   near(f.min.clear, 60, .01); assert.equal(f.flight.at(-1).alt, 100);
   assert.deepEqual(C.ticks(0, 8, 4), [0, 2, 4, 6, 8]);
 });
+test('змейка покрывает площадь и обходит зоны', () => {
+  const o = [50, 30], q = (n, e) => C.dest(C.dest(o, 0, n), 90, e), sq = [q(0, 0), q(0, 1000), q(600, 1000), q(600, 0)];
+  near(C.areaOf(sq), 600000, 2000); near(C.longestSide(sq), 90, .1);
+  const p = C.snake(sq, 100, 90, [], o); assert.equal(p.length, 12); near(C.dist(o, p[0]), 50, 2);
+  for (let i = 0; i < 12; i += 2) near(C.dist(p[i], p[i + 1]), 1000, 3);
+  for (let i = 1; i < 11; i += 2) near(C.dist(p[i], p[i + 1]), 100, 2);
+  near(C.dist(C.snake(sq, 100, 90, [], q(700, 1000))[0], q(600, 1000)), 50, 3);
+  const mid = q(300, 500), z = [{ lat: mid[0], lon: mid[1], r: 120 }], w = C.snake(sq, 50, 90, z, o);
+  for (let i = 0; i < w.length; i += 2) C.samplePath([w[i], w[i + 1]], 5).points.forEach(x => assert.ok(C.dist(x, mid) >= 120));
+  for (let i = 0; i + 1 < w.length; i++) assert.ok(C.findPath(w[i], w[i + 1], z, 15, 0, 0));
+  assert.equal(C.snake(sq, 100, 0, [], o).length, 20); assert.equal(C.snake(sq, 1, 90, [], o), null);
+});
