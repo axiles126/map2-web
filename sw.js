@@ -1,7 +1,7 @@
 // Приложение открывается без сети; просмотренные плитки карты тоже остаются.
-const APP = 'map2-app-2', TILES = 'map2-tiles', MAX_TILES = 3000;
+const APP = 'map2-app-3', TILES = 'map2-tiles', MAX_TILES = 3000;
 const FILES = ['./', 'index.html', 'style.css', 'core.js', 'app.js', 'vendor/leaflet.js', 'vendor/leaflet.css', 'vendor/geomagnetism.js', 'manifest.webmanifest', 'icons/192.png', 'icons/512.png', 'icons/maskable.png'];
-self.addEventListener('install', e => e.waitUntil(caches.open(APP).then(c => c.addAll(FILES)).then(() => self.skipWaiting())));
+self.addEventListener('install', e => e.waitUntil(caches.open(APP).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k.startsWith('map2-app-') && k !== APP).map(k => caches.delete(k)))).then(() => self.clients.claim())));
 let puts = 0;
 async function trim(c) { const k = await c.keys(); await Promise.all(k.slice(0, Math.max(0, k.length - MAX_TILES)).map(x => c.delete(x))); }
@@ -22,7 +22,7 @@ async function tile(req) {
 async function app(req) { // сначала сеть, чтобы обновления приходили сразу
   const c = await caches.open(APP);
   try {
-    const r = await fetch(req, { signal: AbortSignal.timeout(4000) });
+    const r = await fetch(req.url, { cache: 'no-cache', signal: AbortSignal.timeout(4000) }) /* мимо кэша браузера: GitHub держит файлы 10 минут */;
     if (r.ok) c.put(req, r.clone());
     return r;
   } catch (err) { return await c.match(req, { ignoreSearch: true }) || (req.mode === 'navigate' && await c.match('./')) || Response.error(); }
