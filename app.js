@@ -608,6 +608,30 @@ const PANELS = {
 const wantOffline = S.layer === 'ua';
 fit(); setLayer(S.layer, !wantOffline); render();
 addEventListener('keydown', e => { if (e.key === 'Escape' && !document.querySelector('dialog')) closePanel(); });
-if ('serviceWorker' in navigator && isSecureContext) navigator.serviceWorker.register('sw.js').catch(() => {});
+// ── само обновление ──
+// Новая версия проверяется при запуске, при возвращении в приложение и раз в полчаса
+if ('serviceWorker' in navigator && isSecureContext) {
+  const sw = navigator.serviceWorker, had = !!sw.controller;
+  let ready = false;
+  const apply = () => { // не перезагружаем посреди ввода и скачивания
+    if (!ready || document.querySelector('dialog') || mapLoading || packLoading || busy || demText.startsWith('Скачиваю') || /INPUT|SELECT/.test(document.activeElement.tagName)) return;
+    ready = false;
+    const c = map.getCenter();
+    try { sessionStorage.setItem('map2-view', JSON.stringify([c.lat, c.lng, map.getZoom()])); } catch (e) { /* не страшно, откроется весь маршрут */ }
+    location.reload();
+  };
+  sw.addEventListener('controllerchange', () => { if (had) { ready = true; apply(); } });
+  setInterval(apply, 3000);
+  sw.register('sw.js', { updateViaCache: 'none' }).then(reg => {
+    const check = () => { if (navigator.onLine) reg.update().catch(() => {}); };
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) check(); });
+    addEventListener('online', check);
+    setInterval(check, 30 * 60000);
+  }).catch(() => {});
+}
+try {
+  const v = JSON.parse(sessionStorage.getItem('map2-view'));
+  if (v) { sessionStorage.removeItem('map2-view'); map.setView([v[0], v[1]], v[2]); toast('Приложение обновлено'); }
+} catch (e) { /* обычный запуск */ }
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 loadPack().then(() => loadMap());

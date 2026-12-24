@@ -6,7 +6,9 @@ OUT = sys.argv[1] if len(sys.argv) > 1 else '/tmp/shots'
 import os; os.makedirs(OUT, exist_ok=True)
 class H(http.server.SimpleHTTPRequestHandler):
     def log_message(self, *a): pass
-srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), functools.partial(H, directory='.'))
+import shutil, tempfile
+SITE = tempfile.mkdtemp() + '/site'; shutil.copytree('.', SITE, ignore=shutil.ignore_patterns('.git'))
+srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), functools.partial(H, directory=SITE))
 threading.Thread(target=srv.serve_forever, daemon=True).start()
 def png(c):
     b = io.BytesIO(); Image.new('RGB', (256, 256), c).save(b, 'PNG'); return b.getvalue()
@@ -92,9 +94,19 @@ with sync_playwright() as p:
     B('Закрыть').click(); shot('20-badge'); B('Моя позиция').click(); pg.wait_for_selector('text=Точность'); shot('12-pos'); B('Перенести Home сюда').click(); pg.wait_for_timeout(300); assert abs(act()['home']['lat'] - 50.46) < 1e-9
     pg.reload(); pg.wait_for_timeout(400); assert act()['wps'][1]['cmd'] == 19
     pg.set_viewport_size({'width': 860, 'height': 400}); pg.wait_for_timeout(300); B('Меню').click(); shot('13-land')
+    # новая версия ставится сама, но не посреди открытого окна; подмена запросов мешает браузеру перечитать sw.js, поэтому без неё
+    cx3 = b.new_context(); p3 = cx3.new_page(); p3.goto(url); p3.wait_for_timeout(1200); p3.reload(); p3.wait_for_function('navigator.serviceWorker.controller'); p3.wait_for_timeout(800)
+    p3.evaluate('window.old = 1; map.setView([50.5, 30.6], 13); homeDialog()')
+    def rewrite(name, f):
+        t = open(f'{SITE}/{name}').read()
+        with open(f'{SITE}/{name}', 'w') as o: o.write(f(t))
+    rewrite('sw.js', lambda t: re.sub(r'map2-app-\d+', 'map2-app-999', t)); rewrite('app.js', lambda t: t + '\nwindow.fresh = 1;')
+    p3.evaluate('navigator.serviceWorker.getRegistration().then(r => r.update()).then(() => 1)'); p3.wait_for_timeout(4500); assert p3.evaluate('window.old') == 1
+    p3.evaluate("document.querySelector('dialog').close()"); p3.wait_for_function('window.fresh && !window.old', timeout=9000); assert abs(p3.evaluate('map.getCenter().lat') - 50.5) < .01; print('update ok'); cx3.close()
     # без сети
     cx2 = b.new_context(); p2 = cx2.new_page(); p2.on('pageerror', lambda e: errors.append(str(e))); cx2.route(lambda u: '127.0.0.1' not in u, lambda r: r.abort()); cx2.route('**/dem/ua*', files); cx2.route('**/map/ua*', files); p2.on('console', lambda m: m.type == 'error' and 'ERR_' not in m.text and errors.append(m.text)); p2.set_viewport_size({'width': 411, 'height': 860}); p2.goto(url); p2.evaluate('navigator.serviceWorker.ready.then(()=>1)'); p2.wait_for_timeout(800)
-    srv.shutdown(); srv.server_close(); p2.wait_for_function("packText.includes('на устройстве') && mapText.includes('на устройстве')"); p2.wait_for_timeout(500); cx2.unroute('**/dem/ua*'); cx2.unroute('**/map/ua*'); cx2.set_offline(True); p2.goto(url); p2.wait_for_selector('#top button'); p2.wait_for_function('pack && offlineMap'); assert p2.evaluate('shownLayer') == 'ua'; p2.wait_for_timeout(1500); p2.screenshot(path=f'{OUT}/16-offline.png')
+    srv.shutdown(); srv.server_close(); p2.wait_for_function("packText.includes('на устройстве') && mapText.includes('на устройстве')"); p2.wait_for_timeout(500)
+    cx2.unroute_all(); cx2.set_offline(True); p2.goto(url); p2.wait_for_selector('#top button'); p2.wait_for_function('pack && offlineMap'); assert p2.evaluate('shownLayer') == 'ua'; p2.wait_for_timeout(1500); p2.screenshot(path=f'{OUT}/16-offline.png')
     for la, lo in [(50.45, 30.52), (50.6, 30.2), (50.3, 30.9)]:
         top, low = p2.evaluate('async p => { const g = await elevations([p]); return [g[0], g.low[0]]; }', [la, lo]); assert low - 1 <= exact(la, lo) <= top + 1 and top - low < 25, (top, low, exact(la, lo))
     assert p2.evaluate('elevations([[10, 10]])') is None

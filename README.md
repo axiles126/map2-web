@@ -15,6 +15,8 @@ https://axiles126.github.io/map2-web/
 
 Миссии и метки хранятся только в браузере на твоём устройстве.
 
+Перед публикацией: `python3 tools/release.py`, иначе установленные приложения не узнают о новой версии.
+
 Проверка: `node --test test/core.test.js` и `python3 test/ui.py`.
 
 Используются Leaflet (BSD-2), protomaps-leaflet и pmtiles (BSD-3), geomagnetism (Apache-2.0). Офлайн-карта: © OpenStreetMap (ODbL), сборка Protomaps. Погода: Open-Meteo. Рельеф: Terrain Tiles (Mapzen, SRTM, USGS и другие).
