@@ -374,6 +374,19 @@ function demTilesAround(p, km) {
   return out;
 }
 
-const api = { CMDS, FORMATS, UNITS, DZ, cmdName, cmdColor, hasCoords, hasPos, uid, wp, mod, clamp, dist, bearing, dest, pathLength, formatCoord, parseCoord, formatAngle, parseAngle, formatDist, formatTime, groundSpeed, fitZones, findPath, samplePath, withAltitudes, buildAB, stats, weatherBadge, remapJumps, buildFile, parseFile, demTile, demDecode, demSample, demTilesAround };
+// ── встроенные высоты Украины (tools/build_dem.py) ──
+/** Блок и номер клетки в нём. */
+function packCell(lat, lon) {
+  const [x, y] = demPixel(lat, lon).map(v => Math.floor(v / 8)); // z12 → z9, 256 клеток на блок
+  return [(x >> 8) + '/' + (y >> 8), (y & 255) * 256 + (x & 255)];
+}
+/** Распакованный блок → верх и низ каждой клетки, м. */
+function packDecode(b) {
+  const n = 65536, top = new Int16Array(n), low = new Int16Array(n);
+  for (let i = 0, v = 0; i < n; i++) { v = (v + b[i] + (b[n + i] << 8)) & 65535; top[i] = v; low[i] = top[i] - 2 * b[2 * n + i]; }
+  return { top, low };
+}
+
+const api = { packCell, packDecode, CMDS, FORMATS, UNITS, DZ, cmdName, cmdColor, hasCoords, hasPos, uid, wp, mod, clamp, dist, bearing, dest, pathLength, formatCoord, parseCoord, formatAngle, parseAngle, formatDist, formatTime, groundSpeed, fitZones, findPath, samplePath, withAltitudes, buildAB, stats, weatherBadge, remapJumps, buildFile, parseFile, demTile, demDecode, demSample, demTilesAround };
 if (typeof module !== 'undefined') module.exports = api; else root.Core = api;
 })(this);

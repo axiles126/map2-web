@@ -261,9 +261,9 @@ async function buildRoute(k, agl, wantBack) {
   if (!there || !back) { dialog('Маршрут не построен', [hint(blockedText())], [], 'Понятно'); return; }
   const { points, corners } = C.samplePath([...there, ...back.slice(1)], 50), ground = await elevations(points);
   if (!ground) warn.push('Рельефа нет: высота взята над Home, холмы не учтены.');
-  const g = ground || points.map(() => m.home.alt), r = C.withAltitudes(points, corners, g, g[0], agl, sp + w.wind);
+  const g = ground || points.map(() => m.home.alt), base = (g.low || g)[0], r = C.withAltitudes(points, corners, g, base, agl, sp + w.wind);
   const wps = [C.wp(22, r[0]), ...r.slice(1).map(x => C.wp(16, x))]; if (wantBack) wps.push(C.wp(20));
-  const nm = newMission('К метке ' + k.name, { ...m.home, alt: g[0] }, wps);
+  const nm = newMission('К метке ' + k.name, { ...m.home, alt: base }, wps);
   S.missions.push(nm); S.active = nm.id; commit(); fit();
   const s = getStats();
   if (w.loaded && s.badge.level !== 'ok') warn.push('Погода: ' + s.badge.text + '.');
@@ -271,7 +271,7 @@ async function buildRoute(k, agl, wantBack) {
   if (!wantBack) warn.push('В конце нет посадки и возврата: добавь LAND или RTL.');
   const line = t => h('div', {}, t);
   dialog(nm.name, [line(`Путь ${C.formatDist(s.total)}, время ${C.formatTime(s.time)}`), w.loaded && line(`Ветер ${Math.round(w.wind)} м/с, дует с ${C.formatAngle(w.dir, S.unit)}`),
-    line(`Высота над Home от ${Math.min(...r.map(x => x.alt))} до ${Math.max(...r.map(x => x.alt))} м`), line('Обойдено меток: ' + z.length), ...warn.map(t => h('div', { class: 'warn' }, t))], [], 'Показать на карте');
+    line(`Высота над Home от ${Math.min(...r.map(x => x.alt))} до ${Math.max(...r.map(x => x.alt))} м`), line('Обойдено меток: ' + z.length), g.low && line('Высоты встроенные, с запасом вверх'), ...warn.map(t => h('div', { class: 'warn' }, t))], [], 'Показать на карте');
 }
 
 // ── погода и рельеф ──
@@ -288,7 +288,7 @@ const demMem = new Map(), demUrl = t => `https://s3.amazonaws.com/elevation-tile
 async function demBlob(t) {
   const url = demUrl(t), store = 'caches' in window ? await caches.open('map2-dem').catch(() => null) : null, hit = store && await store.match(url);
   if (hit) return hit.blob();
-  const r = await fetch(url, { signal: AbortSignal.timeout(20000) });
+  const r = await fetch(url, { signal: AbortSignal.timeout(pack ? 6000 : 20000) }); // есть встроенные высоты — долго не ждём
   if (!r.ok) throw new Error('HTTP ' + r.status);
   if (store) await store.put(url, r.clone()).catch(() => {});
   return r.blob();
@@ -306,12 +306,62 @@ async function demData(t) {
   }
   return demMem.get(key);
 }
+// Высоты всей Украины одним файлом: качаются один раз и остаются на устройстве
+const PACK_URL = 'dem/ua.bin';
+let pack = null, packText = 'Высоты Украины: ещё не скачаны', packLoading = false;
+const showPack = t => { packText = t; const e = $('#pack'); if (e) e.textContent = t; };
+async function openPack(blob) {
+  const head = new DataView(await blob.slice(0, 8).arrayBuffer()), size = head.getUint32(4, true);
+  if (head.getUint32(0) !== 0x4d324431) throw new Error('не тот файл');
+  const meta = JSON.parse(await blob.slice(8, 8 + size).text());
+  const end = Math.max(...Object.values(meta.blocks).map(b => b[0] + b[1])) + 8 + size;
+  if (blob.size !== end) throw new Error('файл скачан не полностью');
+  pack = { blob, from: 8 + size, blocks: meta.blocks, mem: new Map() };
+  showPack(`Высоты Украины на устройстве, ${Math.round(blob.size / 1e6)} МБ. Маршруты считаются без сети.`);
+}
+async function loadPack(force) {
+  if (pack || packLoading) return;
+  packLoading = true;
+  try {
+    const store = await caches.open('map2-ua'), hit = await store.match(PACK_URL);
+    if (hit) { try { return await openPack(await hit.blob()); } catch (e) { await store.delete(PACK_URL); } }
+    if (!force && navigator.connection && navigator.connection.saveData) return showPack('Высоты Украины не скачаны: включена экономия трафика');
+    const r = await fetch(PACK_URL);
+    if (!r.ok) return showPack('Высоты Украины пока недоступны');
+    const total = +r.headers.get('content-length'), rd = r.body.getReader(), parts = [];
+    for (let got = 0; ;) {
+      const { done, value } = await rd.read(); if (done) break;
+      parts.push(value); got += value.length;
+      showPack(`Качаю высоты Украины: ${(got / 1e6).toFixed(1)}${total ? ' из ' + (total / 1e6).toFixed(1) : ''} МБ`);
+    }
+    const blob = new Blob(parts);
+    await openPack(blob);
+    await store.put(PACK_URL, new Response(blob)).catch(() => showPack('Высоты Украины скачаны, но браузер не дал их сохранить'));
+  } catch (e) { if (!pack) showPack('Высоты Украины скачать не удалось, проверь сеть'); } finally { packLoading = false; }
+}
+/** Верхние высоты клеток, в .low — нижние; null — файла нет или место за его границей. */
+async function packHeights(points) {
+  if (!pack) return null;
+  const cells = points.map(p => C.packCell(p[0], p[1]));
+  for (const key of new Set(cells.map(c => c[0]))) {
+    if (pack.mem.has(key)) continue;
+    const b = pack.blocks[key]; if (!b) return null;
+    const raw = pack.blob.slice(pack.from + b[0], pack.from + b[0] + b[1]).stream().pipeThrough(new DecompressionStream('deflate'));
+    pack.mem.set(key, C.packDecode(new Uint8Array(await new Response(raw).arrayBuffer())));
+  }
+  const out = cells.map(([k, i]) => pack.mem.get(k).top[i]);
+  out.low = cells.map(([k, i]) => pack.mem.get(k).low[i]);
+  if (pack.mem.size > 60) pack.mem.clear();
+  return out;
+}
 async function elevations(points) {
   try {
     const tiles = new Map(points.map(p => { const t = C.demTile(p[0], p[1]); return [t.join('/'), t]; })), data = new Map();
     await Promise.all([...tiles].map(async ([k, t]) => data.set(k, await demData(t))));
     return points.map(p => { const t = C.demTile(p[0], p[1]); return C.demSample(data.get(t.join('/')), t, p[0], p[1]); });
   } catch (e) {
+    const own = await packHeights(points).catch(() => null);
+    if (own) return own;
     if (points.length > 500) return null;
     try { // запасной источник, до 100 точек за раз
       const out = [];
@@ -325,7 +375,7 @@ async function elevations(points) {
 }
 async function refreshHomeAlt() {
   const m = mission(), at = homePos(), g = await elevations([at]);
-  if (g && m.home.lat === at[0] && m.home.lon === at[1]) { m.home.alt = Math.round(g[0] * 10) / 10; commit(); }
+  if (g && m.home.lat === at[0] && m.home.lon === at[1]) { m.home.alt = Math.round((g.low ? (g[0] + g.low[0]) / 2 : g[0]) * 10) / 10; commit(); }
 }
 async function downloadDem() {
   if (demText.startsWith('Скачиваю')) return;
@@ -383,6 +433,16 @@ function saveFile() {
   setTimeout(() => URL.revokeObjectURL(url), 10000);
 }
 
+// ── установка ──
+let installEvent = null;
+const installed = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvent = e; });
+addEventListener('appinstalled', () => { installEvent = null; toast('Приложение установлено'); drawPanel(); });
+async function install() {
+  if (installEvent) { const e = installEvent; installEvent = null; await e.prompt(); return; }
+  dialog('Установить приложение', [hint(/iPhone|iPad/.test(navigator.userAgent) ? 'В Safari нажми «Поделиться» → «На экран Домой».' : 'В меню браузера ⋮ выбери «Добавить на главный экран» → «Установить».')], [], 'Понятно');
+}
+
 // ── меню ──
 const TABS = { mission: 'МИССИЯ', markers: 'МЕТКИ', weather: 'ПОГОДА', compass: 'КОМПАС' };
 function openTab(t) { tab = t; $('#panel').hidden = false; drawPanel(true); }
@@ -401,7 +461,7 @@ const PANELS = {
     const sel = h('select', { onchange: () => { S.active = sel.value; commit(); fit(); } }, S.missions.map(x => h('option', { value: x.id, selected: x.id === m.id }, x.name)));
     const alt = num('Высота новых точек, м', S.alt, 1, 9000, v => { if (v !== null) { S.alt = v; save(); } });
     const rename = () => { const i = h('input', { value: m.name, maxLength: 60 }); dialog('Название миссии', [i], [['Сохранить', () => { m.name = i.value.trim() || m.name; commit(); }, 'main']]); };
-    return [field('Миссия', sel),
+    return [!installed() && btn('Установить приложение', install, 'main'), field('Миссия', sel),
       h('div', { class: 'wrap' }, btn('Новая', () => { const n = newMission('Миссия ' + (S.missions.length + 1), m.home); S.missions.push(n); S.active = n.id; commit(); }), btn('Имя', rename),
         btn('Удалить', () => confirmBox('Удалить миссию?', `«${m.name}» пропадёт без возможности вернуть.`, 'Удалить', () => { S.missions = S.missions.filter(x => x !== m); if (!S.missions.length) S.missions.push(newMission('Миссия 1', m.home)); S.active = S.missions[0].id; commit(); fit(); }), 'bad')),
       h('div', { class: 'row' }, btn('Открыть файл', () => picker.click()), btn('Сохранить файл', saveFile)), hint('Файлы .waypoints открываются в Mission Planner и в приложении Map2.'),
@@ -437,7 +497,7 @@ const PANELS = {
       h('div', { class: 'row' }, num('Температура, °C', w.temp, -60, 60, set('temp')).el, num('Влажность, %', w.hum, 0, 100, set('hum')).el),
       h('h3', {}, 'БОРТ'), h('div', { class: 'row' }, num('Скорость, м/с', c.speed, 1, 100, setC('speed')).el, num('Дальность, км', c.range, 1, 1000, setC('range')).el), num('Нагрузка, %', c.payload, 0, 100, setC('payload')).el,
       hint('Дальность — сколько борт пролетает в штиль без нагрузки.'),
-      h('h3', {}, 'РЕЛЬЕФ БЕЗ СЕТИ'), btn('Скачать 30 км вокруг Home', downloadDem), h('p', { class: 'hint', id: 'dem' }, demText || 'Около 10 МБ. Источник: Terrain Tiles (Mapzen, SRTM, USGS и другие).')];
+      h('h3', {}, 'РЕЛЬЕФ'), h('p', { class: 'hint', id: 'pack' }, packText), !pack && btn('Скачать высоты Украины', () => loadPack(true)), btn('Точные высоты 30 км вокруг Home', downloadDem), h('p', { class: 'hint', id: 'dem' }, demText || 'Около 10 МБ. С ними высота Home и маршрут точнее. Источник: Terrain Tiles (Mapzen, SRTM, USGS и другие).')];
   },
   compass() {
     const exact = h('input', { placeholder: S.unit === 'mil60' ? 'Например 36-00' : 'Число', autocomplete: 'off', oninput: () => exact.classList.toggle('wrong', C.parseAngle(exact.value, S.unit) === null) });
@@ -455,3 +515,4 @@ fit(); setLayer(S.layer); render();
 addEventListener('keydown', e => { if (e.key === 'Escape' && !document.querySelector('dialog')) closePanel(); });
 if ('serviceWorker' in navigator && isSecureContext) navigator.serviceWorker.register('sw.js').catch(() => {});
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+loadPack();

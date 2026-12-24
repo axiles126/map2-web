@@ -16,11 +16,23 @@ def route(r):
     if 'elevation-tiles-prod' in u: r.fulfill(body=png((128, 180, 0)), content_type='image/png', headers=cors)
     elif 'open-meteo' in u: r.fulfill(json={'current': {'temperature_2m': 5, 'relative_humidity_2m': 60, 'wind_speed_10m': 6, 'wind_direction_10m': 270}}, headers=cors)
     else: r.fulfill(body=png((70, 85, 100)), content_type='image/png', headers=cors)
+# Искусственный рельеф в формате dem/ua.bin
+sys.path.insert(0, 'tools')
+import numpy as np, build_dem
+ground = lambda px, py: 300 + 200 * np.sin(px / 300) + 150 * np.cos(py / 170)
+def fake(t):
+    x, y = np.meshgrid(np.arange(256) + t[0] * 256, np.arange(256) + t[1] * 256); v = np.round((ground(x, y) + 32768) * 256).astype(np.int64)
+    return (lambda b: (Image.fromarray(np.stack([v >> 16, (v >> 8) & 255, v & 255], -1).astype(np.uint8)).save(b, 'PNG'), b.getvalue())[1])(io.BytesIO())
+build_dem.fetch = fake; kx, ky = map(int, build_dem.tile(30.52, 50.45)); build_dem.blocks = lambda: [(kx + i, ky + j) for j in (-1, 0, 1) for i in (-1, 0, 1)]
+import tempfile, pathlib
+packfile = os.path.join(tempfile.mkdtemp(), 'ua.bin'); build_dem.main(packfile); PACK = pathlib.Path(packfile).read_bytes()
+def exact(la, lo):
+    x, y = build_dem.tile(lo, la); return float(ground(int(x * 1024), int(y * 1024)))
 with sync_playwright() as p:
     b = p.chromium.launch()
     cx = b.new_context(viewport={'width': 411, 'height': 860}, has_touch=True, is_mobile=True, device_scale_factor=1.5, geolocation={'latitude': 50.46, 'longitude': 30.53, 'accuracy': 9}, permissions=['geolocation'], service_workers='block', accept_downloads=True)
-    pg = cx.new_page(); pg.on('pageerror', lambda e: errors.append(str(e))); pg.on('console', lambda m: m.type == 'error' and errors.append(m.text))
-    pg.route(lambda u: '127.0.0.1' not in u, route)
+    pg = cx.new_page(); pg.on('pageerror', lambda e: errors.append(str(e))); pg.on('console', lambda m: m.type == 'error' and '404' not in m.text and errors.append(m.text))
+    pg.route(lambda u: '127.0.0.1' not in u, route); pg.route('**/dem/ua.bin', lambda r: r.fulfill(status=404))
     url = f'http://127.0.0.1:{srv.server_port}/'; pg.goto(url); pg.wait_for_timeout(500)
     shot = lambda n: (pg.wait_for_timeout(300), pg.screenshot(path=f'{OUT}/{n}.png'))
     state = lambda: json.loads(pg.evaluate("localStorage.getItem('map2-web')"))
@@ -54,7 +66,11 @@ with sync_playwright() as p:
     pg.reload(); pg.wait_for_timeout(400); assert act()['wps'][1]['cmd'] == 19
     pg.set_viewport_size({'width': 860, 'height': 400}); pg.wait_for_timeout(300); B('Меню').click(); shot('13-land')
     # без сети
-    cx2 = b.new_context(); p2 = cx2.new_page(); p2.on('pageerror', lambda e: errors.append(str(e))); cx2.route(lambda u: '127.0.0.1' not in u, route); p2.goto(url); p2.evaluate('navigator.serviceWorker.ready.then(()=>1)'); p2.wait_for_timeout(800)
-    srv.shutdown(); srv.server_close(); p2.goto(url); p2.wait_for_selector('#top button'); print('offline ok')
+    cx2 = b.new_context(); p2 = cx2.new_page(); p2.on('pageerror', lambda e: errors.append(str(e))); cx2.route(lambda u: '127.0.0.1' not in u, lambda r: r.abort()); cx2.route('**/dem/ua.bin', lambda r: r.fulfill(body=PACK)); p2.goto(url); p2.evaluate('navigator.serviceWorker.ready.then(()=>1)'); p2.wait_for_timeout(800)
+    srv.shutdown(); srv.server_close(); p2.goto(url); p2.wait_for_selector('#top button'); p2.wait_for_function('pack')
+    for la, lo in [(50.45, 30.52), (50.6, 30.2), (50.3, 30.9)]:
+        top, low = p2.evaluate('async p => { const g = await elevations([p]); return [g[0], g.low[0]]; }', [la, lo]); assert low - 1 <= exact(la, lo) <= top + 1 and top - low < 25, (top, low, exact(la, lo))
+    assert p2.evaluate('elevations([[10, 10]])') is None
+    p2.click('#top button'); p2.wait_for_selector('text=Установить приложение'); p2.screenshot(path=f'{OUT}/14-install.png'); p2.get_by_role('button', name='ПОГОДА').click(); p2.screenshot(path=f'{OUT}/15-pack.png'); print('offline ok', top, low)
     b.close()
 print('hosts', hosts); print('errors', errors); assert not errors

@@ -1,6 +1,6 @@
 // Приложение открывается без сети; просмотренные плитки карты тоже остаются.
-const APP = 'map2-app-1', TILES = 'map2-tiles', MAX_TILES = 3000;
-const FILES = ['./', 'index.html', 'style.css', 'core.js', 'app.js', 'vendor/leaflet.js', 'vendor/leaflet.css', 'vendor/geomagnetism.js', 'manifest.webmanifest', 'icons/192.png', 'icons/512.png'];
+const APP = 'map2-app-2', TILES = 'map2-tiles', MAX_TILES = 3000;
+const FILES = ['./', 'index.html', 'style.css', 'core.js', 'app.js', 'vendor/leaflet.js', 'vendor/leaflet.css', 'vendor/geomagnetism.js', 'manifest.webmanifest', 'icons/192.png', 'icons/512.png', 'icons/maskable.png'];
 self.addEventListener('install', e => e.waitUntil(caches.open(APP).then(c => c.addAll(FILES)).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k.startsWith('map2-app-') && k !== APP).map(k => caches.delete(k)))).then(() => self.clients.claim())));
 let puts = 0;
@@ -30,6 +30,7 @@ async function app(req) { // сначала сеть, чтобы обновле�
 self.addEventListener('fetch', e => {
   const u = new URL(e.request.url);
   if (e.request.method !== 'GET') return;
+  if (u.pathname.endsWith('/dem/ua.bin')) return; // файл высот хранит само приложение
   if (u.origin === location.origin) e.respondWith(app(e.request));
   else if (['tile.openstreetmap.org', 'server.arcgisonline.com'].includes(u.hostname) && e.request.mode === 'cors') e.respondWith(tile(e.request));
 });

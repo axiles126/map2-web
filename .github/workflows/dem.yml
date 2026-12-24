@@ -1,0 +1,20 @@
+name: Высоты Украины
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install numpy pillow
+      - run: python tools/build_dem.py dem/ua.bin
+      - name: Положить файл в репозиторий
+        run: |
+          git config user.name github-actions
+          git config user.email 41898282+github-actions[bot]@users.noreply.github.com
+          git add dem/ua.bin
+          git diff --cached --quiet || git commit -m "Высоты Украины"
+          git pull --rebase origin main
+          git push
