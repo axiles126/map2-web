@@ -59,6 +59,7 @@ function setLayer(id) {
   const [, url, native, attribution, cors] = LAYERS[id];
   if (base) base.remove();
   base = L.tileLayer(url, { maxNativeZoom: native, maxZoom: 20, attribution, crossOrigin: cors ? 'anonymous' : false }).addTo(map);
+  document.body.classList.toggle('dark', id === 'sat');
   S.layer = id; save();
 }
 const shapes = L.layerGroup().addTo(map);
@@ -127,8 +128,8 @@ $('#side').append(
 const getStats = () => C.stats(mission().home, mission().wps, S.weather, S.craft);
 function drawStatus() {
   const s = getStats(), c = map.getCenter().wrap();
-  $('#status').replaceChildren(h('span', { class: s.badge.level }, 'Погода: ' + s.badge.text), h('span', { class: 'warn' }, 'Азм ' + C.formatAngle(S.az, S.unit)),
-    s.total ? h('span', {}, C.formatDist(s.total) + ' · ' + C.formatTime(s.time)) : null, h('span', { class: 'dim' }, C.formatCoord([c.lat, c.lng], S.fmt)));
+  $('#status').replaceChildren(...[h('span', { class: s.badge.level }, 'Погода: ' + s.badge.text), h('span', { class: 'warn' }, 'Азм ' + C.formatAngle(S.az, S.unit)),
+    s.total ? h('span', {}, C.formatDist(s.total) + ' · ' + C.formatTime(s.time)) : null, h('span', { class: 'dim' }, C.formatCoord([c.lat, c.lng], S.fmt))].filter(Boolean));
 }
 function render() { drawTop(); drawMap(); drawStatus(); drawPanel(); }
 

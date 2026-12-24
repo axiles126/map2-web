@@ -4,7 +4,7 @@ html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font:14px/
 #map{position:fixed;inset:0;background:#1e293b}
 [hidden]{display:none!important}
 button,input,select{font:inherit;color:var(--text)}
-button{min-height:42px;padding:0 12px;background:var(--card);border:1px solid var(--line);border-radius:4px;cursor:pointer;touch-action:manipulation}
+button{min-height:42px;padding:0 12px;background:none;border:1px solid var(--line);border-radius:4px;cursor:pointer;touch-action:manipulation}
 button.on{border-color:var(--ok);color:var(--ok)}
 button.main{background:#075985;border-color:var(--acc)}
 button.bad{color:var(--err)}
@@ -47,4 +47,9 @@ dialog h2{margin:0;font-size:16px;overflow-wrap:anywhere}
 .leaflet-container{font:inherit;font-size:12px}
 .leaflet-tooltip.name{background:rgba(11,17,32,.86);color:#fff;border:0;border-radius:3px;padding:1px 6px;box-shadow:none}.leaflet-tooltip.name::before{display:none}
 .leaflet-control-attribution{background:rgba(11,17,32,.8)!important;color:var(--dim)!important;font-size:10px}.leaflet-control-attribution a{color:var(--acc)!important}
+/* Кнопки на карте без фона: тёмные на светлой карте, белые на снимке, со светлой или тёмной обводкой букв */
+#top button,#side button{border:2px solid #0f172a;color:#0f172a;font-weight:700;text-shadow:0 0 2px #fff,0 0 2px #fff,0 0 4px #fff,0 0 4px #fff}
+#top button.on{border-color:#dc2626;color:#dc2626}
+.dark #top button,.dark #side button{border-color:#fff;color:#fff;text-shadow:0 0 2px #000,0 0 2px #000,0 0 4px #000,0 0 4px #000}
+.dark #top button.on{border-color:var(--ok);color:var(--ok)}
 @media (prefers-reduced-motion:reduce){#toast{transition:none}}

@@ -26,6 +26,7 @@ with sync_playwright() as p:
     state = lambda: json.loads(pg.evaluate("localStorage.getItem('map2-web')"))
     act = lambda: next(m for m in state()['missions'] if m['id'] == state()['active'])
     B = lambda t: pg.get_by_role('button', name=t, exact=True)
+    assert 'null' not in pg.locator('body').inner_text()
     B('ТОЧКА').click()
     for x, y in [(120, 300), (300, 260), (330, 560)]: pg.touchscreen.tap(x, y); pg.wait_for_timeout(120)
     assert len(act()['wps']) == 3, act()
