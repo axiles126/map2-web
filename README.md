@@ -1,3 +1,6 @@
+
+https://axiles126.github.io/map2-web/
+
 # Map2 Web
 
 Планировщик миссий ArduPilot в браузере, без установки и без сервера.
