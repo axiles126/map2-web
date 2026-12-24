@@ -37,6 +37,7 @@ const LAYERS = {
   osm: ['OSM', 'https://tile.openstreetmap.org/{z}/{x}/{y}.png', 19, '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>', true],
   sat: ['Спутник', 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}?blankTile=false', 19, 'Снимки © Esri, Maxar, Earthstar Geographics', true],
   topo: ['Topo', 'https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', 17, '© OpenStreetMap, SRTM · © <a href="https://opentopomap.org">OpenTopoMap</a> (CC-BY-SA)', false],
+  ua: ['Офлайн', null, 0, '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>, <a href="https://protomaps.com">Protomaps</a>', false],
 };
 const S = load();
 let mode = 'pan', tab = null, me = null, selected = null, compassOn = false, busy = false, demText = '', saveFailed = false;
@@ -54,13 +55,19 @@ function toast(t) { const e = $('#toast'); e.textContent = t; if (e.showPopover)
 // ── карта ──
 const map = L.map('map', { zoomControl: false, maxZoom: 20, minZoom: 3, doubleClickZoom: false, worldCopyJump: true });
 map.attributionControl.setPrefix('<a href="https://leafletjs.com">Leaflet</a>');
-let base;
-function setLayer(id) {
+let base, shownLayer = 'osm';
+let offlineMap = null;
+function setLayer(id, remember = true) {
+  if (id === 'ua' && !offlineMap) id = 'osm'; // карта ещё не открыта, вернёмся к ней после загрузки
+  shownLayer = id;
   const [, url, native, attribution, cors] = LAYERS[id];
   if (base) base.remove();
-  base = L.tileLayer(url, { maxNativeZoom: native, maxZoom: 20, attribution, crossOrigin: cors ? 'anonymous' : false }).addTo(map);
+  base = id === 'ua'
+    ? OfflineMap.leafletLayer({ url: offlineMap.source, maxDataZoom: offlineMap.zoom, maxZoom: 20, flavor: 'light', lang: 'uk', attribution })
+    : L.tileLayer(url, { maxNativeZoom: native, maxZoom: 20, attribution, crossOrigin: cors ? 'anonymous' : false });
+  base.addTo(map);
   document.body.classList.toggle('dark', id === 'sat');
-  S.layer = id; save();
+  if (remember) { S.layer = id; save(); }
 }
 const shapes = L.layerGroup().addTo(map);
 const icon = (text, color, size, sel) => L.divIcon({ className: '', iconSize: [size, size], html: h('div', { class: 'pin' + (sel ? ' sel' : ''), style: `width:${size}px;height:${size}px;background:${color}` }, text) });
@@ -119,7 +126,7 @@ function drawTop() {
   $('#top').replaceChildren(
     h('button', { onclick: () => openTab(tab || 'mission'), 'aria-label': 'Меню' }, '☰'),
     b('ТОЧКА', mode === 'wp', pick('wp')), b('МЕТКА', mode === 'marker', pick('marker')), b('HOME', mode === 'home', pick('home')),
-    b(LAYERS[S.layer][0].toUpperCase(), false, () => { const k = Object.keys(LAYERS); setLayer(k[(k.indexOf(S.layer) + 1) % k.length]); drawTop(); }, 'Сменить карту'));
+    b(LAYERS[shownLayer][0].toUpperCase(), false, () => { const k = Object.keys(LAYERS).filter(x => x !== 'ua' || offlineMap); setLayer(k[(k.indexOf(shownLayer) + 1) % k.length]); drawTop(); }, 'Сменить карту'));
 }
 $('#side').append(
   h('button', { onclick: locate, title: 'Моя позиция', 'aria-label': 'Моя позиция' }, '◎'),
@@ -339,6 +346,53 @@ async function loadPack(force) {
     await store.put(PACK_URL, new Response(blob)).catch(() => showPack('Высоты Украины скачаны, но браузер не дал их сохранить'));
   } catch (e) { if (!pack) showPack('Высоты Украины скачать не удалось, проверь сеть'); } finally { packLoading = false; }
 }
+// Карта Украины: векторная, тоже качается один раз
+let mapText = 'Карта Украины: ещё не скачана', mapLoading = false, mapWaits = false;
+const showMap = t => { mapText = t; const e = $('#uamap'); if (e) e.textContent = t; };
+class BlobSource {
+  constructor(blob) { this.blob = blob; }
+  getKey() { return 'ua'; }
+  async getBytes(from, length) { return { data: await this.blob.slice(from, from + length).arrayBuffer() }; }
+}
+async function openMap(meta, blobs) {
+  const blob = new Blob(blobs);
+  if (blob.size !== meta.size) throw new Error('карта скачана не полностью');
+  const source = new OfflineMap.PMTiles(new BlobSource(blob)); await source.getHeader();
+  offlineMap = { source, zoom: meta.zoom }; mapWaits = false;
+  showMap(`Карта Украины на устройстве, ${Math.round(meta.size / 1e6)} МБ. Слой «Офлайн».`);
+  if (wantOffline || !navigator.onLine) setLayer('ua', wantOffline);
+  drawTop(); drawPanel();
+}
+const onCellular = () => { const c = navigator.connection; return !!c && (c.saveData || c.type === 'cellular'); };
+async function loadMap(force) {
+  if (offlineMap || mapLoading) return;
+  mapLoading = true;
+  try {
+    const store = await caches.open('map2-ua'), saved = await store.match('map/ua.json');
+    if (saved) {
+      const meta = await saved.json(), hits = await Promise.all(meta.parts.map(p => store.match('map/' + p)));
+      if (hits.every(Boolean)) return await openMap(meta, await Promise.all(hits.map(x => x.blob())));
+    }
+    const m = await fetch('map/ua.json', { cache: 'no-cache' });
+    if (!m.ok) return showMap('Карта Украины пока недоступна');
+    const meta = await m.json(), mb = Math.round(meta.size / 1e6);
+    if (!force && onCellular()) { mapWaits = true; showMap(`Карта Украины, ${mb} МБ: мобильный интернет, поэтому ждёт твоего нажатия`); return drawPanel(); }
+    const blobs = [];
+    let got = 0;
+    for (const p of meta.parts) {
+      const hit = await store.match('map/' + p); // уже скачанную часть второй раз не берём
+      if (hit) { const b = await hit.blob(); blobs.push(b); got += b.size; continue; }
+      const r = await fetch('map/' + p); if (!r.ok) throw new Error('HTTP ' + r.status);
+      const rd = r.body.getReader(), chunks = [];
+      for (;;) { const { done, value } = await rd.read(); if (done) break; chunks.push(value); got += value.length; showMap(`Качаю карту Украины: ${Math.round(got / 1e6)} из ${mb} МБ`); }
+      const b = new Blob(chunks); blobs.push(b); await store.put('map/' + p, new Response(b));
+    }
+    await openMap(meta, blobs);
+    await store.put('map/ua.json', new Response(JSON.stringify(meta)));
+    toast('Карта Украины скачана');
+  } catch (e) { if (!offlineMap) showMap(e.name === 'QuotaExceededError' ? 'Для карты Украины не хватает места на устройстве' : 'Карту Украины скачать не удалось, проверь сеть и нажми ещё раз'); mapWaits = true; } finally { mapLoading = false; drawPanel(); }
+}
+addEventListener('offline', () => { if (offlineMap && shownLayer !== 'ua') { setLayer('ua', false); drawTop(); toast('Сети нет: показываю офлайн-карту'); } });
 /** Верхние высоты клеток, в .low — нижние; null — файла нет или место за его границей. */
 async function packHeights(points) {
   if (!pack) return null;
@@ -444,7 +498,7 @@ async function install() {
 }
 
 // ── меню ──
-const TABS = { mission: 'МИССИЯ', markers: 'МЕТКИ', weather: 'ПОГОДА', compass: 'КОМПАС' };
+const TABS = { mission: 'МИССИЯ', markers: 'МЕТКИ', weather: 'ПОГОДА', compass: 'КОМПАС', offline: 'ОФЛАЙН' };
 function openTab(t) { tab = t; $('#panel').hidden = false; drawPanel(true); }
 function closePanel() { $('#panel').hidden = true; }
 function drawPanel(top) {
@@ -496,8 +550,13 @@ const PANELS = {
       h('div', { class: 'row' }, num('Ветер, м/с', w.wind, 0, 60, set('wind')).el, num('Дует с, °', Math.round(w.dir), 0, 360, set('dir')).el),
       h('div', { class: 'row' }, num('Температура, °C', w.temp, -60, 60, set('temp')).el, num('Влажность, %', w.hum, 0, 100, set('hum')).el),
       h('h3', {}, 'БОРТ'), h('div', { class: 'row' }, num('Скорость, м/с', c.speed, 1, 100, setC('speed')).el, num('Дальность, км', c.range, 1, 1000, setC('range')).el), num('Нагрузка, %', c.payload, 0, 100, setC('payload')).el,
-      hint('Дальность — сколько борт пролетает в штиль без нагрузки.'),
-      h('h3', {}, 'РЕЛЬЕФ'), h('p', { class: 'hint', id: 'pack' }, packText), !pack && btn('Скачать высоты Украины', () => loadPack(true)), btn('Точные высоты 30 км вокруг Home', downloadDem), h('p', { class: 'hint', id: 'dem' }, demText || 'Около 10 МБ. С ними высота Home и маршрут точнее. Источник: Terrain Tiles (Mapzen, SRTM, USGS и другие).')];
+      hint('Дальность — сколько борт пролетает в штиль без нагрузки.')];
+  },
+  offline() {
+    return [h('h3', {}, 'КАРТА'), h('p', { class: 'hint', id: 'uamap' }, mapText), !offlineMap && btn('Скачать карту Украины', () => loadMap(true), mapWaits ? 'main' : ''),
+      hint('Дороги, населённые пункты, вода, леса. Включается сама, когда пропадает сеть. Спутник без сети виден только там, где ты его уже смотрел.'),
+      h('h3', {}, 'ВЫСОТЫ'), h('p', { class: 'hint', id: 'pack' }, packText), !pack && btn('Скачать высоты Украины', () => loadPack(true)), btn('Точные высоты 30 км вокруг Home', downloadDem),
+      h('p', { class: 'hint', id: 'dem' }, demText || 'Около 10 МБ. С ними высота Home и маршрут точнее. Источник: Terrain Tiles (Mapzen, SRTM, USGS и другие).')];
   },
   compass() {
     const exact = h('input', { placeholder: S.unit === 'mil60' ? 'Например 36-00' : 'Число', autocomplete: 'off', oninput: () => exact.classList.toggle('wrong', C.parseAngle(exact.value, S.unit) === null) });
@@ -511,8 +570,9 @@ const PANELS = {
   },
 };
 
-fit(); setLayer(S.layer); render();
+const wantOffline = S.layer === 'ua';
+fit(); setLayer(S.layer, !wantOffline); render();
 addEventListener('keydown', e => { if (e.key === 'Escape' && !document.querySelector('dialog')) closePanel(); });
 if ('serviceWorker' in navigator && isSecureContext) navigator.serviceWorker.register('sw.js').catch(() => {});
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
-loadPack();
+loadPack().then(() => loadMap());

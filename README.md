@@ -8,7 +8,8 @@ https://axiles126.github.io/map2-web/
 - Карты OSM, спутник Esri, OpenTopoMap. Просмотренные места OSM и спутника открываются без сети.
 - Точки маршрута, метки с радиусом облёта, маршрут к метке с учётом ветра и рельефа, маршрут A → B.
 - Координаты: градусы, градусы-минуты-секунды, MGRS. Углы: градусы, 60-00, 6400.
-- Высоты всей Украины (клетка около 200 м) скачиваются один раз и работают без сети. Собираются действием «Высоты Украины» во вкладке Actions.
+- Высоты всей Украины (клетка около 200 м) скачиваются один раз и работают без сети. 
+- Карта Украины без сети: векторная, скачивается один раз. Карту и высоты собирает действие «Данные без сети» во вкладке Actions.
 - Устанавливается как приложение (PWA).
 - Файлы `.waypoints` совместимы с Mission Planner.
 
@@ -16,4 +17,4 @@ https://axiles126.github.io/map2-web/
 
 Проверка: `node --test test/core.test.js` и `python3 test/ui.py`.
 
-Используются Leaflet (BSD-2) и geomagnetism (Apache-2.0). Погода: Open-Meteo. Рельеф: Terrain Tiles (Mapzen, SRTM, USGS и другие).
+Используются Leaflet (BSD-2), protomaps-leaflet и pmtiles (BSD-3), geomagnetism (Apache-2.0). Офлайн-карта: © OpenStreetMap (ODbL), сборка Protomaps. Погода: Open-Meteo. Рельеф: Terrain Tiles (Mapzen, SRTM, USGS и другие).

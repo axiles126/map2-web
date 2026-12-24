@@ -24,7 +24,29 @@ def fake(t):
     x, y = np.meshgrid(np.arange(256) + t[0] * 256, np.arange(256) + t[1] * 256); v = np.round((ground(x, y) + 32768) * 256).astype(np.int64)
     return (lambda b: (Image.fromarray(np.stack([v >> 16, (v >> 8) & 255, v & 255], -1).astype(np.uint8)).save(b, 'PNG'), b.getvalue())[1])(io.BytesIO())
 build_dem.fetch = fake; kx, ky = map(int, build_dem.tile(30.52, 50.45)); build_dem.blocks = lambda: [(kx + i, ky + j) for j in (-1, 0, 1) for i in (-1, 0, 1)]
-import tempfile, pathlib
+import tempfile, pathlib, gzip, math
+# Искусственная векторная карта в формате map/ua.json
+import mapbox_vector_tile as mvt
+from pmtiles.writer import Writer
+from pmtiles.tile import zxy_to_tileid, TileType, Compression
+def vector(la, lo, zoom=12):
+    f = io.BytesIO(); w = Writer(f); tiles = []
+    for z in range(5, zoom + 1):
+        r = math.radians(la); x = int((lo + 180) / 360 * 2 ** z); y = int((1 - math.log(math.tan(r) + 1 / math.cos(r)) / math.pi) / 2 * 2 ** z)
+        tiles += [(z, x + i, y + j) for i in range(-2, 3) for j in range(-2, 3)]
+    for z, x, y in sorted(tiles, key=lambda t: zxy_to_tileid(*t)):
+        sq = lambda a, b, c, d: f'POLYGON(({a} {b},{c} {b},{c} {d},{a} {d},{a} {b}))'
+        w.write_tile(zxy_to_tileid(z, x, y), gzip.compress(mvt.encode([
+            {'name': 'earth', 'features': [{'geometry': sq(0, 0, 4096, 4096), 'properties': {'kind': 'earth'}}]},
+            {'name': 'water', 'features': [{'geometry': sq(300, 300, 1500, 1200), 'properties': {'kind': 'water'}}]},
+            {'name': 'roads', 'features': [{'geometry': 'LINESTRING(0 2000,4096 2600)', 'properties': {'kind': 'major_road', 'kind_detail': 'primary'}}]},
+            {'name': 'places', 'features': [{'geometry': 'POINT(2500 3000)', 'properties': {'kind': 'locality', 'name': 'Місто', 'name:uk': 'Місто', 'population_rank': 12, 'min_zoom': 4}}]}])))
+    w.finalize({'tile_type': TileType.MVT, 'tile_compression': Compression.GZIP, 'min_zoom': 5, 'max_zoom': zoom, 'min_lon_e7': 220000000, 'min_lat_e7': 440000000, 'max_lon_e7': 410000000, 'max_lat_e7': 530000000, 'center_zoom': 8, 'center_lon_e7': 305000000, 'center_lat_e7': 504000000}, {'vector_layers': []})
+    return f.getvalue()
+VMAP = vector(50.45, 30.52); HALF = len(VMAP) // 2
+def files(r):
+    n = r.request.url.split('/')[-1].split('?')[0]
+    r.fulfill(json={'date': 'x', 'zoom': 12, 'size': len(VMAP), 'parts': ['ua-x-1.bin', 'ua-x-2.bin']}) if n == 'ua.json' else r.fulfill(body=PACK if n == 'ua.bin' else VMAP[:HALF] if n == 'ua-x-1.bin' else VMAP[HALF:])
 packfile = os.path.join(tempfile.mkdtemp(), 'ua.bin'); build_dem.main(packfile); PACK = pathlib.Path(packfile).read_bytes()
 def exact(la, lo):
     x, y = build_dem.tile(lo, la); return float(ground(int(x * 1024), int(y * 1024)))
@@ -32,7 +54,7 @@ with sync_playwright() as p:
     b = p.chromium.launch()
     cx = b.new_context(viewport={'width': 411, 'height': 860}, has_touch=True, is_mobile=True, device_scale_factor=1.5, geolocation={'latitude': 50.46, 'longitude': 30.53, 'accuracy': 9}, permissions=['geolocation'], service_workers='block', accept_downloads=True)
     pg = cx.new_page(); pg.on('pageerror', lambda e: errors.append(str(e))); pg.on('console', lambda m: m.type == 'error' and '404' not in m.text and errors.append(m.text))
-    pg.route(lambda u: '127.0.0.1' not in u, route); pg.route('**/dem/ua.bin', lambda r: r.fulfill(status=404))
+    pg.route(lambda u: '127.0.0.1' not in u, route); pg.route('**/dem/ua*', lambda r: r.fulfill(status=404)); pg.route('**/map/ua*', lambda r: r.fulfill(status=404))
     url = f'http://127.0.0.1:{srv.server_port}/'; pg.goto(url); pg.wait_for_timeout(500)
     shot = lambda n: (pg.wait_for_timeout(300), pg.screenshot(path=f'{OUT}/{n}.png'))
     state = lambda: json.loads(pg.evaluate("localStorage.getItem('map2-web')"))
@@ -66,11 +88,11 @@ with sync_playwright() as p:
     pg.reload(); pg.wait_for_timeout(400); assert act()['wps'][1]['cmd'] == 19
     pg.set_viewport_size({'width': 860, 'height': 400}); pg.wait_for_timeout(300); B('Меню').click(); shot('13-land')
     # без сети
-    cx2 = b.new_context(); p2 = cx2.new_page(); p2.on('pageerror', lambda e: errors.append(str(e))); cx2.route(lambda u: '127.0.0.1' not in u, lambda r: r.abort()); cx2.route('**/dem/ua.bin', lambda r: r.fulfill(body=PACK)); p2.goto(url); p2.evaluate('navigator.serviceWorker.ready.then(()=>1)'); p2.wait_for_timeout(800)
-    srv.shutdown(); srv.server_close(); p2.goto(url); p2.wait_for_selector('#top button'); p2.wait_for_function('pack')
+    cx2 = b.new_context(); p2 = cx2.new_page(); p2.on('pageerror', lambda e: errors.append(str(e))); cx2.route(lambda u: '127.0.0.1' not in u, lambda r: r.abort()); cx2.route('**/dem/ua*', files); cx2.route('**/map/ua*', files); p2.on('console', lambda m: m.type == 'error' and 'ERR_' not in m.text and errors.append(m.text)); p2.set_viewport_size({'width': 411, 'height': 860}); p2.goto(url); p2.evaluate('navigator.serviceWorker.ready.then(()=>1)'); p2.wait_for_timeout(800)
+    srv.shutdown(); srv.server_close(); p2.wait_for_function("packText.includes('на устройстве') && mapText.includes('на устройстве')"); p2.wait_for_timeout(500); cx2.unroute('**/dem/ua*'); cx2.unroute('**/map/ua*'); cx2.set_offline(True); p2.goto(url); p2.wait_for_selector('#top button'); p2.wait_for_function('pack && offlineMap'); assert p2.evaluate('shownLayer') == 'ua'; p2.wait_for_timeout(1500); p2.screenshot(path=f'{OUT}/16-offline.png')
     for la, lo in [(50.45, 30.52), (50.6, 30.2), (50.3, 30.9)]:
         top, low = p2.evaluate('async p => { const g = await elevations([p]); return [g[0], g.low[0]]; }', [la, lo]); assert low - 1 <= exact(la, lo) <= top + 1 and top - low < 25, (top, low, exact(la, lo))
     assert p2.evaluate('elevations([[10, 10]])') is None
-    p2.click('#top button'); p2.wait_for_selector('text=Установить приложение'); p2.screenshot(path=f'{OUT}/14-install.png'); p2.get_by_role('button', name='ПОГОДА').click(); p2.screenshot(path=f'{OUT}/15-pack.png'); print('offline ok', top, low)
+    p2.click('#top button'); p2.wait_for_selector('text=Установить приложение'); p2.screenshot(path=f'{OUT}/14-install.png'); p2.locator('#panel .tabs').get_by_role('button', name='ОФЛАЙН').click(); p2.screenshot(path=f'{OUT}/15-pack.png'); print('offline ok', top, low)
     b.close()
 print('hosts', hosts); print('errors', errors); assert not errors

@@ -11,12 +11,9 @@ import io, json, math, pathlib, struct, sys, time, urllib.error, urllib.request,
 from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 from PIL import Image
+from area import AREA
 
 URL = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/11/{}/{}.png'
-# Грубый контур с запасом 20–30 км (долгота, широта), вся Украина с Крымом
-AREA = [(21.8, 47.9), (21.8, 48.9), (22.2, 49.5), (23.1, 50.6), (23.2, 52.0), (25, 52.3), (27, 52.2), (30.2, 51.9), (31.5, 52.5), (33.9, 52.8),
-        (34.8, 52.2), (35.9, 51.4), (36.6, 51), (38.4, 50.4), (40.6, 50), (40.7, 49), (40.3, 47.6), (38.6, 46.7), (37, 46.4), (37.1, 44.8),
-        (35, 44.4), (33.4, 44), (32, 45.1), (31, 45.8), (30.3, 45), (28, 44.9), (27.6, 46), (26.4, 47.9), (24.8, 47.4), (23, 47.6)]
 Z9 = 512
 
 def lonlat(x, y):
