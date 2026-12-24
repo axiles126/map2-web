@@ -80,6 +80,11 @@ with sync_playwright() as p:
     B('Меню').click(); shot('6-menu'); n = len(state()['missions']); keep = state()['active']; B('Маршрут по меткам').click(); names = [k['name'] for k in state()['markers']]
     pg.get_by_label('Откуда').select_option(label=names[1]); pg.locator('.picks button').first.click(); shot('22-chain'); B('Построить').click(); pg.wait_for_selector('text=Путь'); B('Показать на карте').click()
     a = act(); assert a['name'] == f'{names[1]} → {names[0]}' and abs(a['home']['lat'] - state()['markers'][1]['lat']) < 1e-9 and a['wps'][-1]['cmd'] == 20, a
+    # циркуль: два нажатия, потом растянуть за край и ввести число
+    B('Циркуль').click(); pg.touchscreen.tap(150, 330); pg.wait_for_timeout(150); pg.touchscreen.tap(230, 330); pg.wait_for_timeout(200); q = state()['circles']; assert len(q) == 1 and abs(q[0]['az'] - 90) < 1, q
+    pg.mouse.move(230, 330); pg.mouse.down(); pg.mouse.move(270, 330, steps=5); pg.mouse.up(); pg.wait_for_timeout(200); z = state()['circles'][0]; assert abs(z['r'] / q[0]['r'] - 1.5) < .08, (q, z); shot('27-circle')
+    B('Циркуль').click(); B('Ввести числом').click(); pg.get_by_label('Радиус, м').fill('300'); shot('28-circle'); B('Сохранить').click(); assert state()['circles'][1]['r'] == 300; shot('29-circles')
+    B('Меню').click(); B('МЕТКИ').click(); shot('30-list'); B('Удалить все круги').click(); B('Удалить').click(); assert state()['circles'] == []; B('МИССИЯ').click()
     # змейка
     B('Змейка').click(); [(pg.touchscreen.tap(x, y), pg.wait_for_timeout(120)) for x, y in [(100, 250), (320, 230), (300, 480), (90, 520)]]; shot('23-area'); B('Готово (4)').click(); shot('24-snake'); B('Построить').click(); pg.wait_for_selector('text=Путь 1', timeout=9000) if False else pg.wait_for_selector('text=Показать на карте'); shot('25-snake'); B('Показать на карте').click(); shot('26-snake')
     assert act()['name'] == 'Змейка 1' and len(act()['wps']) > 10 and not pg.locator('#drawbar').is_visible() and len(state()['missions']) == n + 2

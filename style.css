@@ -19,6 +19,7 @@ label.check{display:flex;gap:10px;align-items:center;min-height:36px}label.check
 #top{position:fixed;z-index:1000;top:calc(8px + env(safe-area-inset-top));left:calc(8px + env(safe-area-inset-left));right:calc(8px + env(safe-area-inset-right));display:flex;gap:4px;overflow-x:auto;scrollbar-width:none;pointer-events:none}
 #top button{pointer-events:auto;flex:none;padding:0 11px}
 #side{position:fixed;z-index:1000;right:calc(8px + env(safe-area-inset-right));bottom:calc(64px + env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:4px}
+#compasses svg{display:block;margin:auto;filter:drop-shadow(0 0 1px #fff) drop-shadow(0 0 1px #fff)}.dark #compasses svg{filter:drop-shadow(0 0 1px #000) drop-shadow(0 0 1px #000)}
 #side button{width:46px;height:46px;padding:0;font-size:19px}
 #status{position:fixed;z-index:900;left:calc(8px + env(safe-area-inset-left));bottom:calc(22px + env(safe-area-inset-bottom));max-width:calc(100% - 72px);background:rgba(11,17,32,.86);border:1px solid var(--line);border-radius:4px;padding:5px 9px;font-size:12px;display:flex;flex-wrap:wrap;gap:0 12px;pointer-events:none}
 .ok{color:var(--ok)}.warn{color:var(--warn)}.err{color:var(--err)}.dim{color:var(--dim)}
@@ -59,7 +60,7 @@ summary{cursor:pointer;min-height:32px;color:var(--dim)}table{width:100%;border-
 .leaflet-control-attribution{background:rgba(11,17,32,.8)!important;color:var(--dim)!important;font-size:10px}.leaflet-control-attribution a{color:var(--acc)!important}
 /* Кнопки на карте без фона: тёмные на светлой карте, белые на снимке, со светлой или тёмной обводкой букв */
 #top button,#side button{border:2px solid #0f172a;color:#0f172a;font-weight:700;text-shadow:0 0 2px #fff,0 0 2px #fff,0 0 4px #fff,0 0 4px #fff}
-#top button.on{border-color:#dc2626;color:#dc2626}
+#top button.on,#side button.on{border-color:#dc2626;color:#dc2626}
 .dark #top button,.dark #side button{border-color:#fff;color:#fff;text-shadow:0 0 2px #000,0 0 2px #000,0 0 4px #000,0 0 4px #000}
-.dark #top button.on{border-color:var(--ok);color:var(--ok)}
+.dark #top button.on,.dark #side button.on{border-color:var(--ok);color:var(--ok)}
 @media (prefers-reduced-motion:reduce){#toast{transition:none}}
