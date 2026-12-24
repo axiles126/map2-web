@@ -85,6 +85,11 @@ with sync_playwright() as p:
     pg.mouse.move(230, 330); pg.mouse.down(); pg.mouse.move(270, 330, steps=5); pg.mouse.up(); pg.wait_for_timeout(200); z = state()['circles'][0]; assert abs(z['r'] / q[0]['r'] - 1.5) < .08, (q, z); shot('27-circle')
     B('Циркуль').click(); B('Ввести числом').click(); pg.get_by_label('Радиус, м').fill('300'); shot('28-circle'); B('Сохранить').click(); assert state()['circles'][1]['r'] == 300; shot('29-circles')
     B('Меню').click(); B('МЕТКИ').click(); shot('30-list'); B('Удалить все круги').click(); B('Удалить').click(); assert state()['circles'] == []; B('МИССИЯ').click()
+    # линейка: три точки, вторая ровно на Home, сумма в полоске
+    B('Закрыть').click(); B('Линейка').click(); pg.touchscreen.tap(90, 250); pg.wait_for_timeout(120); pg.locator('.pin', has_text='H').tap(); pg.wait_for_timeout(120); pg.touchscreen.tap(200, 560); pg.wait_for_timeout(200)
+    rl = pg.evaluate('ruler'); assert len(rl) == 3 and abs(rl[1][0] - act()['home']['lat']) < 1e-9; one = pg.locator('#total').inner_text(); shot('31-ruler')
+    pg.mouse.move(200, 560); pg.mouse.down(); pg.mouse.move(120, 600, steps=5); pg.mouse.up(); pg.wait_for_timeout(150); assert pg.locator('#total').inner_text() != one
+    B('↶ Точка').click(); assert pg.evaluate('ruler.length') == 2; B('Закрыть').click(); assert not pg.locator('#drawbar').is_visible(); B('Меню').click()
     # змейка
     B('Змейка').click(); [(pg.touchscreen.tap(x, y), pg.wait_for_timeout(120)) for x, y in [(100, 250), (320, 230), (300, 480), (90, 520)]]; shot('23-area'); B('Готово (4)').click(); shot('24-snake'); B('Построить').click(); pg.wait_for_selector('text=Путь 1', timeout=9000) if False else pg.wait_for_selector('text=Показать на карте'); shot('25-snake'); B('Показать на карте').click(); shot('26-snake')
     assert act()['name'] == 'Змейка 1' and len(act()['wps']) > 10 and not pg.locator('#drawbar').is_visible() and len(state()['missions']) == n + 2

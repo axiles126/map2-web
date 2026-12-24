@@ -40,7 +40,7 @@ const LAYERS = {
   ua: ['Офлайн', null, 0, '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>, <a href="https://protomaps.com">Protomaps</a>', false],
 };
 const S = load();
-let area = [], pivot = null, mode = 'pan', tab = null, me = null, selected = null, compassOn = false, busy = false, demText = '', saveFailed = false;
+let area = [], pivot = null, ruler = [], mode = 'pan', tab = null, me = null, selected = null, compassOn = false, busy = false, demText = '', saveFailed = false;
 const mission = () => S.missions.find(m => m.id === S.active);
 const homePos = () => [mission().home.lat, mission().home.lon];
 function save() {
@@ -81,6 +81,7 @@ function drawMap() {
     area.forEach((p, i) => L.marker(p, { icon: icon('', '#a855f7', 20), draggable: true, zIndexOffset: 3000 }).on('dragend', e => { const q = latlng(e); area[i] = [q.lat, q.lon]; drawMap(); }).addTo(shapes));
   }
   S.circles.forEach(drawCircle);
+  if (ruler.length) drawRuler();
   if (pivot) L.marker(pivot, { icon: icon('', '#0f172a', 14), interactive: false, zIndexOffset: 3000 }).addTo(shapes);
   const m = mission(), hp = homePos();
   for (const k of S.markers) if (k.r > 0) L.circle([k.lat, k.lon], { radius: k.r, color: '#ef4444', weight: 2, fillOpacity: .12, interactive: false }).addTo(shapes);
@@ -97,27 +98,27 @@ function drawMap() {
   flush();
   if (me) {
     L.circle([me.lat, me.lon], { radius: me.acc, color: '#2563eb', weight: 1, fillOpacity: .15, interactive: false }).addTo(shapes);
-    L.circleMarker([me.lat, me.lon], { radius: 7, color: '#fff', weight: 3, fillColor: '#2563eb', fillOpacity: 1 }).on('click', () => mode === 'circle' ? circleTap([me.lat, me.lon]) : positionDialog()).addTo(shapes);
+    L.circleMarker([me.lat, me.lon], { radius: 7, color: '#fff', weight: 3, fillColor: '#2563eb', fillOpacity: 1 }).on('click', () => toolTap([me.lat, me.lon]) || positionDialog()).addTo(shapes);
   }
   for (const k of S.markers) {
     const red = k.color === '#ef4444';
     tip(L.marker([k.lat, k.lon], { icon: icon(red ? '!' : '', k.color, 22), draggable: !k.locked }), k.name)
-      .on('click', () => mode === 'circle' ? circleTap(posOf(k)) : markerDialog(k)).on('dragend', e => { Object.assign(k, latlng(e)); commit(); }).addTo(shapes);
+      .on('click', () => toolTap(posOf(k)) || markerDialog(k)).on('dragend', e => { Object.assign(k, latlng(e)); commit(); }).addTo(shapes);
   }
   const acts = C.actionsAt(m.wps);
   L.marker(hp, { icon: icon('H', '#16a34a', 30, false, acts.get(-1).length), draggable: true, zIndexOffset: 2000 })
-    .on('click', () => mode === 'circle' ? circleTap(hp) : homeDialog()).on('dragend', e => { Object.assign(m.home, latlng(e)); commit(); refreshHomeAlt(); }).addTo(shapes);
+    .on('click', () => toolTap(hp) || homeDialog()).on('dragend', e => { Object.assign(m.home, latlng(e)); commit(); refreshHomeAlt(); }).addTo(shapes);
   m.wps.forEach((w, i) => {
     if (!C.hasPos(w)) return;
     L.marker([w.lat, w.lon], { icon: icon(i + 1, C.cmdColor(w.cmd), 26, w.uid === selected, (acts.get(i) || []).length), draggable: true, zIndexOffset: 1000 })
-      .on('click', () => mode === 'circle' ? circleTap([w.lat, w.lon]) : wpDialog(w)).on('dragend', e => { Object.assign(w, latlng(e)); commit(); }).addTo(shapes);
+      .on('click', () => toolTap([w.lat, w.lon]) || wpDialog(w)).on('dragend', e => { Object.assign(w, latlng(e)); commit(); }).addTo(shapes);
   });
 }
 map.on('click', e => {
   const { lat, lng: lon } = e.latlng.wrap(), m = mission();
   if (mode === 'wp') setWps([...m.wps, C.wp(16, { lat, lon, alt: S.alt, frame: S.frame })]);
   else if (mode === 'marker') { S.markers.push({ uid: C.uid(), lat, lon, name: nextMarkerName(), color: S.color, r: 0, locked: false }); commit(); }
-  else if (mode === 'circle') circleTap([lat, lon]);
+  else if (toolTap([lat, lon])) return;
   else if (mode === 'area') { area.push([lat, lon]); drawMap(); drawAreaBar(); }
   else if (mode === 'home') { m.home.lat = lat; m.home.lon = lon; mode = 'pan'; commit(); refreshHomeAlt(); }
 });
@@ -130,9 +131,9 @@ function fit() {
 
 // ── верхняя панель и строка состояния ──
 function drawTop() {
-  $('#compasses').classList.toggle('on', mode === 'circle');
+  $('#compasses').classList.toggle('on', mode === 'circle'); $('#ruler').classList.toggle('on', mode === 'ruler');
   const b = (t, on, f, title) => h('button', { class: on ? 'on' : '', onclick: f, title, 'aria-pressed': String(!!on) }, t);
-  const pick = k => () => { if (mode === 'area') snakeStop(); if (mode === 'circle') circleStop(); mode = mode === k ? 'pan' : k; drawTop(); if (mode !== 'pan') toast({ wp: 'Нажимай на карту: добавятся точки маршрута', marker: 'Нажимай на карту: добавятся метки', home: 'Нажми на карту: туда встанет Home' }[mode]); };
+  const pick = k => () => { if (mode === 'area') snakeStop(); circleStop(); rulerStop(); mode = mode === k ? 'pan' : k; drawTop(); if (mode !== 'pan') toast({ wp: 'Нажимай на карту: добавятся точки маршрута', marker: 'Нажимай на карту: добавятся метки', home: 'Нажми на карту: туда встанет Home' }[mode]); };
   $('#top').replaceChildren(
     h('button', { onclick: () => openTab(tab || 'mission'), 'aria-label': 'Меню' }, '☰'),
     b('ТОЧКА', mode === 'wp', pick('wp')), b('МЕТКА', mode === 'marker', pick('marker')), b('HOME', mode === 'home', pick('home')),
@@ -141,10 +142,12 @@ function drawTop() {
 $('#side').append(
   h('button', { onclick: locate, title: 'Моя позиция', 'aria-label': 'Моя позиция' }, '◎'),
   h('button', { id: 'compasses', onclick: () => mode === 'circle' ? circleStop() : circleStart(), title: 'Циркуль', 'aria-label': 'Циркуль' }),
+  h('button', { id: 'ruler', onclick: () => mode === 'ruler' ? rulerStop() : rulerStart(), title: 'Линейка', 'aria-label': 'Линейка' }),
   h('button', { onclick: fit, title: 'Показать маршрут', 'aria-label': 'Показать маршрут' }, '⛶'),
   h('button', { onclick: () => map.zoomIn(), 'aria-label': 'Приблизить' }, '+'), h('button', { onclick: () => map.zoomOut(), 'aria-label': 'Отдалить' }, '−'));
 // Значок циркуля: две ножки и шарнир
 $('#compasses').innerHTML = '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="12" cy="5" r="2.2"/><path d="M11 7.2 5.5 20M13 7.2 18.5 20M7.6 15.5a9 9 0 0 0 8.8 0M12 2.8V1"/></svg>';
+$('#ruler').innerHTML = '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 16.5 16.5 2 22 7.5 7.5 22zM6 12.5l2.5 2.5M9.5 9l2 2M13 5.5l2.5 2.5"/></svg>';
 const getStats = () => C.stats(mission().home, mission().wps, S.weather, S.craft);
 function drawStatus() {
   const s = getStats(), c = map.getCenter().wrap();
@@ -369,6 +372,27 @@ async function buildRoute(stops, agl, wantBack, name, except = [], area = null) 
     line(`Высота над Home от ${Math.min(...r.map(x => x.alt))} до ${Math.max(...r.map(x => x.alt))} м`), z.length > 0 && line('Обойдено меток: ' + z.length), g.low && line('Высоты встроенные, с запасом вверх'), ...warn.map(t => h('div', { class: 'warn' }, t))], [], 'Показать на карте');
 }
 
+// ── линейка ──
+/** Нажатие на карту, метку, Home или точку, пока выбран циркуль или линейка. */
+function toolTap(p) {
+  if (mode === 'circle') circleTap(p);
+  else if (mode === 'ruler') { ruler.push(p); drawMap(); drawAreaBar(); }
+  else return false;
+  return true;
+}
+function rulerStart() { if (mode === 'area') snakeStop(); circleStop(); mode = 'ruler'; ruler = []; if (innerWidth < 760) closePanel(); drawTop(); drawMap(); drawAreaBar(); toast('Линейка: нажимай точки по порядку. Можно на метки и Home'); }
+function rulerStop() { if (mode !== 'ruler') return; mode = 'pan'; ruler = []; drawTop(); drawMap(); drawAreaBar(); }
+function drawRuler() {
+  const legs = L.layerGroup().addTo(shapes), line = L.polyline(ruler, { color: '#db2777', weight: 3, dashArray: '8 5', interactive: false }).addTo(shapes);
+  const labels = () => {
+    legs.clearLayers(); line.setLatLngs(ruler);
+    ruler.slice(1).forEach((b, i) => { const a = ruler[i]; L.tooltip([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], { permanent: true, direction: 'center', className: 'name', content: h('span', {}, `${C.formatDist(C.dist(a, b))} · ${C.formatAngle(C.bearing(a, b), S.unit)}`) }).addTo(legs); });
+  };
+  labels();
+  ruler.forEach((p, i) => L.marker(p, { icon: icon(i + 1, '#db2777', 22), draggable: true, zIndexOffset: 3000 })
+    .on('drag', e => { const q = latlng(e); ruler[i] = [q.lat, q.lon]; labels(); drawAreaBar(); }).on('dragend', drawMap).addTo(shapes));
+}
+
 // ── циркуль ──
 /** Круг строим по точкам на сфере: на больших радиусах карта иначе искажает его. */
 const ring = c => Array.from({ length: 180 }, (_, i) => C.dest([c.lat, c.lon], i * 2, c.r));
@@ -376,7 +400,7 @@ const circleText = c => `${C.formatDist(c.r)} · ${C.formatAngle(c.az, S.unit)}`
 function drawCircle(c) {
   const at = [c.lat, c.lon], line = L.polygon(ring(c), { smoothFactor: 0, color: c.color, weight: 3, fillOpacity: .04, interactive: false }).addTo(shapes);
   const leg = L.polyline([at, C.dest(at, c.az, c.r)], { color: c.color, weight: 2, dashArray: '4 5', interactive: false }).addTo(shapes);
-  const open = () => mode === 'circle' ? circleTap(at) : circleDialog(c);
+  const open = () => toolTap(at) || circleDialog(c);
   const shape = () => { line.setLatLngs(ring(c)); leg.setLatLngs([[c.lat, c.lon], C.dest([c.lat, c.lon], c.az, c.r)]); };
   const end = tip(L.marker(C.dest(at, c.az, c.r), { icon: icon('', c.color, 18), draggable: true, zIndexOffset: 400 }), circleText(c));
   const center = L.marker(at, { icon: icon('+', c.color, 20), draggable: true, zIndexOffset: 300 });
@@ -386,7 +410,7 @@ function drawCircle(c) {
   }).on('dragend', commit).addTo(shapes);
   center.on('click', open).on('drag', e => { Object.assign(c, latlng(e)); shape(); end.setLatLng(C.dest([c.lat, c.lon], c.az, c.r)); }).on('dragend', commit).addTo(shapes);
 }
-function circleStart() { if (mode === 'area') snakeStop(); mode = 'circle'; pivot = null; if (innerWidth < 760) closePanel(); drawTop(); drawMap(); drawAreaBar(); toast('Циркуль: нажми, где центр. Можно на метку или Home'); }
+function circleStart() { if (mode === 'area') snakeStop(); rulerStop(); mode = 'circle'; pivot = null; if (innerWidth < 760) closePanel(); drawTop(); drawMap(); drawAreaBar(); toast('Циркуль: нажми, где центр. Можно на метку или Home'); }
 function circleStop() { if (mode !== 'circle') return; mode = 'pan'; pivot = null; drawTop(); drawMap(); drawAreaBar(); }
 function circleTap(p) {
   if (!pivot) { pivot = p; drawMap(); drawAreaBar(); return toast('Теперь нажми, до куда раскрыть'); }
@@ -410,10 +434,12 @@ function circleDialog(c, fresh) {
 // ── змейка ──
 const drawBar = h('div', { id: 'drawbar', hidden: true });
 document.body.append(drawBar);
-function snakeStart() { circleStop(); area = []; mode = 'area'; if (innerWidth < 760) closePanel(); drawTop(); drawMap(); drawAreaBar(); toast('Нажимай на карту: углы площади по кругу'); }
+function snakeStart() { circleStop(); rulerStop(); area = []; mode = 'area'; if (innerWidth < 760) closePanel(); drawTop(); drawMap(); drawAreaBar(); toast('Нажимай на карту: углы площади по кругу'); }
 function snakeStop() { area = []; mode = 'pan'; drawTop(); drawMap(); drawAreaBar(); }
 function drawAreaBar() {
-  drawBar.hidden = mode !== 'area' && mode !== 'circle';
+  drawBar.hidden = !['area', 'circle', 'ruler'].includes(mode);
+  if (mode === 'ruler') return drawBar.replaceChildren(h('button', { onclick: rulerStop }, 'Закрыть'), h('button', { disabled: !ruler.length, onclick: () => { ruler.pop(); drawMap(); drawAreaBar(); } }, '↶ Точка'),
+    h('strong', { id: 'total' }, C.formatDist(C.pathLength(ruler))));
   if (mode === 'circle') return drawBar.replaceChildren(h('button', { onclick: circleStop }, 'Отмена'), h('button', { class: 'main', onclick: () => { const c = pivot || [map.getCenter().wrap().lat, map.getCenter().wrap().lng]; circleStop(); circleDialog({ lat: c[0], lon: c[1], r: 1000, az: 90, color: S.color }, true); } }, 'Ввести числом'));
   drawBar.replaceChildren(h('button', { onclick: snakeStop }, 'Отмена'), h('button', { disabled: !area.length, onclick: () => { area.pop(); drawMap(); drawAreaBar(); } }, '↶ Угол'),
     h('button', { class: 'main', disabled: area.length < 3, onclick: snakeDialog }, `Готово (${area.length})`));
@@ -799,7 +825,7 @@ if ('serviceWorker' in navigator && isSecureContext) {
   const sw = navigator.serviceWorker, had = !!sw.controller;
   let ready = false;
   const apply = () => { // не перезагружаем посреди ввода и скачивания
-    if (!ready || mode === 'area' || mode === 'circle' || document.querySelector('dialog') || mapLoading || packLoading || busy || demText.startsWith('Скачиваю') || /INPUT|SELECT/.test(document.activeElement.tagName)) return;
+    if (!ready || ['area', 'circle', 'ruler'].includes(mode) || document.querySelector('dialog') || mapLoading || packLoading || busy || demText.startsWith('Скачиваю') || /INPUT|SELECT/.test(document.activeElement.tagName)) return;
     ready = false;
     const c = map.getCenter();
     try { sessionStorage.setItem('map2-view', JSON.stringify([c.lat, c.lng, map.getZoom()])); } catch (e) { /* не страшно, откроется весь маршрут */ }

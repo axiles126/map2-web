@@ -1,5 +1,5 @@
 // Приложение открывается без сети; просмотренные плитки карты тоже остаются.
-const APP = 'map2-app-10', TILES = 'map2-tiles', MAX_TILES = 3000;
+const APP = 'map2-app-11', TILES = 'map2-tiles', MAX_TILES = 3000;
 const FILES = ['./', 'index.html', 'style.css', 'core.js', 'app.js', 'vendor/leaflet.js', 'vendor/leaflet.css', 'vendor/geomagnetism.js', 'vendor/offline-map.js', 'manifest.webmanifest', 'icons/192.png', 'icons/512.png', 'icons/maskable.png'];
 self.addEventListener('install', e => e.waitUntil(caches.open(APP).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k.startsWith('map2-app-') && k !== APP).map(k => caches.delete(k)))).then(() => self.clients.claim())));
