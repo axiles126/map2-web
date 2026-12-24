@@ -1,0 +1,59 @@
+# Проверка интерфейса в Chromium. Внешние серверы подменены.
+import io, json, re, sys, http.server, threading, functools
+from PIL import Image
+from playwright.sync_api import sync_playwright
+OUT = sys.argv[1] if len(sys.argv) > 1 else '/tmp/shots'
+import os; os.makedirs(OUT, exist_ok=True)
+class H(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, *a): pass
+srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), functools.partial(H, directory='.'))
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+def png(c):
+    b = io.BytesIO(); Image.new('RGB', (256, 256), c).save(b, 'PNG'); return b.getvalue()
+errors, hosts = [], set()
+def route(r):
+    u = r.request.url; hosts.add(u.split('/')[2]); cors = {'access-control-allow-origin': '*'}
+    if 'elevation-tiles-prod' in u: r.fulfill(body=png((128, 180, 0)), content_type='image/png', headers=cors)
+    elif 'open-meteo' in u: r.fulfill(json={'current': {'temperature_2m': 5, 'relative_humidity_2m': 60, 'wind_speed_10m': 6, 'wind_direction_10m': 270}}, headers=cors)
+    else: r.fulfill(body=png((70, 85, 100)), content_type='image/png', headers=cors)
+with sync_playwright() as p:
+    b = p.chromium.launch()
+    cx = b.new_context(viewport={'width': 411, 'height': 860}, has_touch=True, is_mobile=True, device_scale_factor=1.5, geolocation={'latitude': 50.46, 'longitude': 30.53, 'accuracy': 9}, permissions=['geolocation'], service_workers='block', accept_downloads=True)
+    pg = cx.new_page(); pg.on('pageerror', lambda e: errors.append(str(e))); pg.on('console', lambda m: m.type == 'error' and errors.append(m.text))
+    pg.route(lambda u: '127.0.0.1' not in u, route)
+    url = f'http://127.0.0.1:{srv.server_port}/'; pg.goto(url); pg.wait_for_timeout(500)
+    shot = lambda n: (pg.wait_for_timeout(300), pg.screenshot(path=f'{OUT}/{n}.png'))
+    state = lambda: json.loads(pg.evaluate("localStorage.getItem('map2-web')"))
+    act = lambda: next(m for m in state()['missions'] if m['id'] == state()['active'])
+    B = lambda t: pg.get_by_role('button', name=t, exact=True)
+    B('ТОЧКА').click()
+    for x, y in [(120, 300), (300, 260), (330, 560)]: pg.touchscreen.tap(x, y); pg.wait_for_timeout(120)
+    assert len(act()['wps']) == 3, act()
+    B('МЕТКА').click(); pg.touchscreen.tap(80, 600); pg.touchscreen.tap(140, 520); B('МЕТКА').click()
+    assert len(state()['markers']) == 2
+    shot('1-map')
+    # радиус у второй метки
+    pg.touchscreen.tap(140, 520); pg.wait_for_selector('dialog'); pg.get_by_label('Радиус облёта, м').fill('120'); shot('2-marker')
+    pg.locator('dialog').get_by_role('button', name='MGRS').click(); print('MGRS', pg.locator('dialog').get_by_label('Где').input_value())
+    B('Сохранить').click(); assert state()['markers'][1]['r'] == 120
+    pg.touchscreen.tap(80, 600); pg.wait_for_selector('dialog'); B('Маршрут сюда').click(); shot('3-route')
+    B('Построить').click(); pg.wait_for_selector('text=Обойдено меток'); shot('4-report'); B('Показать на карте').click(); shot('5-built')
+    m = act(); assert m['name'].startswith('К метке') and m['wps'][0]['cmd'] == 22 and m['wps'][-1]['cmd'] == 20 and abs(m['home']['alt'] - 180) < .1, m
+    B('Меню').click(); shot('6-menu')
+    with pg.expect_download() as d: B('Сохранить файл').click()
+    path = d.value.path(); txt = open(path).read(); assert txt.startswith('QGC WPL 110'); print(d.value.suggested_filename); print(txt[:260])
+    n = len(state()['missions']); pg.locator('input[type=file]').set_input_files({'name': 'полёт.waypoints', 'mimeType': 'text/plain', 'buffer': txt.encode()}); pg.wait_for_timeout(300)
+    assert len(state()['missions']) == n + 1 and act()['name'] == 'полёт' and len(act()['wps']) == len(m['wps'])
+    B('Маршрут A → B').click(); shot('7-ab'); pg.get_by_label('Точка B').fill('ерунда'); B('Создать').click(); assert pg.locator('dialog').count() == 1
+    pg.get_by_label('Точка B').fill('36U UA 25000 92000'); B('Создать').click(); pg.wait_for_timeout(300); assert pg.locator('dialog').count() == 0; assert act()['wps'][0]['cmd'] == 22
+    B('МЕТКИ').click(); shot('8-markers'); B('ПОГОДА').click(); shot('9-weather')
+    B('КОМПАС').click(); B('Тысячные 60-00').click(); pg.get_by_placeholder('Например 36-00').fill('15-00'); B('Задать').click(); assert abs(state()['az'] - 90) < 1e-6; shot('10-compass')
+    B('МИССИЯ').click(); shot('10b'); print(errors, pg.locator('.item').count()); pg.locator('.item small').nth(2).click(timeout=4000); shot('11-wp'); pg.locator('dialog select').select_option('19'); pg.get_by_label('Время, с').fill('30'); B('Сохранить').click(); assert act()['wps'][1]['cmd'] == 19 and act()['wps'][1]['p'][0] == 30
+    B('Закрыть').click(); B('Моя позиция').click(); pg.wait_for_selector('text=Точность'); shot('12-pos'); B('Перенести Home сюда').click(); pg.wait_for_timeout(300); assert abs(act()['home']['lat'] - 50.46) < 1e-9
+    pg.reload(); pg.wait_for_timeout(400); assert act()['wps'][1]['cmd'] == 19
+    pg.set_viewport_size({'width': 860, 'height': 400}); pg.wait_for_timeout(300); B('Меню').click(); shot('13-land')
+    # без сети
+    cx2 = b.new_context(); p2 = cx2.new_page(); p2.on('pageerror', lambda e: errors.append(str(e))); cx2.route(lambda u: '127.0.0.1' not in u, route); p2.goto(url); p2.evaluate('navigator.serviceWorker.ready.then(()=>1)'); p2.wait_for_timeout(800)
+    srv.shutdown(); srv.server_close(); p2.goto(url); p2.wait_for_selector('#top button'); print('offline ok')
+    b.close()
+print('hosts', hosts); print('errors', errors); assert not errors

@@ -1,0 +1,456 @@
+'use strict';
+const C = Core, $ = s => document.querySelector(s);
+const h = (tag, props, ...kids) => {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else if (k === 'class') e.className = v;
+    else if (k === 'style') e.style.cssText = v;
+    else if (k in e && k !== 'list') e[k] = v;
+    else e.setAttribute(k, v);
+  }
+  e.append(...kids.flat(Infinity).filter(x => x !== null && x !== undefined && x !== false));
+  return e;
+};
+
+// ── хранение ──
+const KEY = 'map2-web';
+const newMission = (name, home, wps = []) => ({ id: C.uid(), name, home: { ...home }, wps });
+const DEFAULT_HOME = { lat: 50.4501, lon: 30.5234, alt: 0 };
+function load() {
+  let s = {};
+  try { s = JSON.parse(localStorage.getItem(KEY)) || {}; } catch (e) { /* хранилище закрыто или повреждено */ }
+  const first = newMission('Миссия 1', DEFAULT_HOME);
+  const missions = Array.isArray(s.missions) && s.missions.length ? s.missions : [first];
+  return {
+    missions, markers: Array.isArray(s.markers) ? s.markers : [],
+    active: missions.some(m => m.id === s.active) ? s.active : missions[0].id,
+    layer: s.layer in LAYERS ? s.layer : 'osm', fmt: s.fmt in C.FORMATS ? s.fmt : 'deg', unit: s.unit in C.UNITS ? s.unit : 'deg',
+    alt: s.alt > 0 ? s.alt : 60, frame: [0, 3, 10].includes(s.frame) ? s.frame : 3, color: s.color || '#0284c7',
+    craft: { speed: 15, range: 12, payload: 0, ...s.craft },
+    weather: s.weather && s.weather.manual ? s.weather : { loaded: false, wind: 0, dir: 0, temp: 15, hum: 50 },
+    ray: !!s.ray, az: +s.az || 0,
+  };
+}
+const LAYERS = {
+  osm: ['OSM', 'https://tile.openstreetmap.org/{z}/{x}/{y}.png', 19, '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>', true],
+  sat: ['Спутник', 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}?blankTile=false', 19, 'Снимки © Esri, Maxar, Earthstar Geographics', true],
+  topo: ['Topo', 'https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', 17, '© OpenStreetMap, SRTM · © <a href="https://opentopomap.org">OpenTopoMap</a> (CC-BY-SA)', false],
+};
+const S = load();
+let mode = 'pan', tab = null, me = null, selected = null, compassOn = false, busy = false, demText = '', saveFailed = false;
+const mission = () => S.missions.find(m => m.id === S.active);
+const homePos = () => [mission().home.lat, mission().home.lon];
+function save() {
+  try { localStorage.setItem(KEY, JSON.stringify(S)); saveFailed = false; }
+  catch (e) { if (!saveFailed) toast('Браузер не даёт сохранить данные: выгрузи миссию в файл'); saveFailed = true; }
+}
+function commit() { save(); render(); }
+function setWps(wps) { const m = mission(); m.wps = C.remapJumps(m.wps, wps); commit(); }
+let toastTimer;
+function toast(t) { const e = $('#toast'); e.textContent = t; if (e.showPopover) { if (e.matches(':popover-open')) e.hidePopover(); e.showPopover(); } /* поверх открытого окна */ e.classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(() => e.classList.remove('show'), 3500); }
+
+// ── карта ──
+const map = L.map('map', { zoomControl: false, maxZoom: 20, minZoom: 3, doubleClickZoom: false, worldCopyJump: true });
+map.attributionControl.setPrefix('<a href="https://leafletjs.com">Leaflet</a>');
+let base;
+function setLayer(id) {
+  const [, url, native, attribution, cors] = LAYERS[id];
+  if (base) base.remove();
+  base = L.tileLayer(url, { maxNativeZoom: native, maxZoom: 20, attribution, crossOrigin: cors ? 'anonymous' : false }).addTo(map);
+  S.layer = id; save();
+}
+const shapes = L.layerGroup().addTo(map);
+const icon = (text, color, size, sel) => L.divIcon({ className: '', iconSize: [size, size], html: h('div', { class: 'pin' + (sel ? ' sel' : ''), style: `width:${size}px;height:${size}px;background:${color}` }, text) });
+const tip = (layer, text) => layer.bindTooltip(h('span', {}, text), { permanent: true, direction: 'top', offset: [0, -12], className: 'name' });
+const latlng = e => { const p = e.target.getLatLng().wrap(); return { lat: p.lat, lon: p.lng }; };
+
+function drawMap() {
+  shapes.clearLayers();
+  const m = mission(), hp = homePos();
+  for (const k of S.markers) if (k.r > 0) L.circle([k.lat, k.lon], { radius: k.r, color: '#ef4444', weight: 2, fillOpacity: .12, interactive: false }).addTo(shapes);
+  if (S.ray) L.polyline([hp, C.dest(hp, S.az, 3000)], { color: '#f59e0b', weight: 3, dashArray: '8 6', interactive: false }).addTo(shapes);
+  let line = [hp];
+  const flush = () => { if (line.length > 1) L.polyline(line, { color: '#0284c7', weight: 4, interactive: false }).addTo(shapes); };
+  for (const w of m.wps) {
+    if (w.cmd === 20) {
+      flush();
+      L.polyline([line[line.length - 1], hp], { color: '#f59e0b', weight: 3, dashArray: '9 7', interactive: false }).addTo(shapes);
+      line = [hp];
+    } else if (C.hasPos(w) && w.cmd !== 201) line.push([w.lat, w.lon]);
+  }
+  flush();
+  if (me) {
+    L.circle([me.lat, me.lon], { radius: me.acc, color: '#2563eb', weight: 1, fillOpacity: .15, interactive: false }).addTo(shapes);
+    L.circleMarker([me.lat, me.lon], { radius: 7, color: '#fff', weight: 3, fillColor: '#2563eb', fillOpacity: 1 }).on('click', positionDialog).addTo(shapes);
+  }
+  for (const k of S.markers) {
+    const red = k.color === '#ef4444';
+    tip(L.marker([k.lat, k.lon], { icon: icon(red ? '!' : '', k.color, 22), draggable: !k.locked }), k.name)
+      .on('click', () => markerDialog(k)).on('dragend', e => { Object.assign(k, latlng(e)); commit(); }).addTo(shapes);
+  }
+  L.marker(hp, { icon: icon('H', '#16a34a', 30), draggable: true, zIndexOffset: 2000 })
+    .on('click', homeDialog).on('dragend', e => { Object.assign(m.home, latlng(e)); commit(); refreshHomeAlt(); }).addTo(shapes);
+  m.wps.forEach((w, i) => {
+    if (!C.hasPos(w)) return;
+    L.marker([w.lat, w.lon], { icon: icon(i + 1, C.cmdColor(w.cmd), 26, w.uid === selected), draggable: true, zIndexOffset: 1000 })
+      .on('click', () => wpDialog(w)).on('dragend', e => { Object.assign(w, latlng(e)); commit(); }).addTo(shapes);
+  });
+}
+map.on('click', e => {
+  const { lat, lng: lon } = e.latlng.wrap(), m = mission();
+  if (mode === 'wp') setWps([...m.wps, C.wp(16, { lat, lon, alt: S.alt, frame: S.frame })]);
+  else if (mode === 'marker') { S.markers.push({ uid: C.uid(), lat, lon, name: nextMarkerName(), color: S.color, r: 0, locked: false }); commit(); }
+  else if (mode === 'home') { m.home.lat = lat; m.home.lon = lon; mode = 'pan'; commit(); refreshHomeAlt(); }
+});
+const nextMarkerName = () => 'Метка ' + (Math.max(0, ...S.markers.map(k => +(/^Метка (\d+)$/.exec(k.name) || [])[1] || 0)) + 1);
+map.on('moveend', drawStatus);
+function fit() {
+  const m = mission(), pts = [homePos(), ...m.wps.filter(C.hasPos).map(w => [w.lat, w.lon])];
+  if (pts.length > 1) map.fitBounds(pts, { padding: [50, 70], maxZoom: 17 }); else map.setView(pts[0], 15);
+}
+
+// ── верхняя панель и строка состояния ──
+function drawTop() {
+  const b = (t, on, f, title) => h('button', { class: on ? 'on' : '', onclick: f, title, 'aria-pressed': String(!!on) }, t);
+  const pick = k => () => { mode = mode === k ? 'pan' : k; drawTop(); if (mode !== 'pan') toast({ wp: 'Нажимай на карту: добавятся точки маршрута', marker: 'Нажимай на карту: добавятся метки', home: 'Нажми на карту: туда встанет Home' }[mode]); };
+  $('#top').replaceChildren(
+    h('button', { onclick: () => openTab(tab || 'mission'), 'aria-label': 'Меню' }, '☰'),
+    b('ТОЧКА', mode === 'wp', pick('wp')), b('МЕТКА', mode === 'marker', pick('marker')), b('HOME', mode === 'home', pick('home')),
+    b(LAYERS[S.layer][0].toUpperCase(), false, () => { const k = Object.keys(LAYERS); setLayer(k[(k.indexOf(S.layer) + 1) % k.length]); drawTop(); }, 'Сменить карту'));
+}
+$('#side').append(
+  h('button', { onclick: locate, title: 'Моя позиция', 'aria-label': 'Моя позиция' }, '◎'),
+  h('button', { onclick: fit, title: 'Показать маршрут', 'aria-label': 'Показать маршрут' }, '⛶'),
+  h('button', { onclick: () => map.zoomIn(), 'aria-label': 'Приблизить' }, '+'), h('button', { onclick: () => map.zoomOut(), 'aria-label': 'Отдалить' }, '−'));
+const getStats = () => C.stats(mission().home, mission().wps, S.weather, S.craft);
+function drawStatus() {
+  const s = getStats(), c = map.getCenter().wrap();
+  $('#status').replaceChildren(h('span', { class: s.badge.level }, 'Погода: ' + s.badge.text), h('span', { class: 'warn' }, 'Азм ' + C.formatAngle(S.az, S.unit)),
+    s.total ? h('span', {}, C.formatDist(s.total) + ' · ' + C.formatTime(s.time)) : null, h('span', { class: 'dim' }, C.formatCoord([c.lat, c.lng], S.fmt)));
+}
+function render() { drawTop(); drawMap(); drawStatus(); drawPanel(); }
+
+// ── поля и окна ──
+const hint = t => h('p', { class: 'hint' }, t);
+const btn = (t, f, cls) => h('button', { type: 'button', class: cls, onclick: f }, t);
+const field = (label, input) => h('label', {}, h('span', {}, label), input);
+/** Числовое поле: value() вернёт null, пока введено неверно. */
+function num(label, v, min, max, onChange) {
+  const input = h('input', { inputMode: 'decimal', autocomplete: 'off', value: String(v), oninput: () => { const x = read(); input.classList.toggle('wrong', x === null); onChange && onChange(x); } });
+  const read = () => { const t = input.value.trim().replace(',', '.'); return /^[-+]?\d*\.?\d+$/.test(t) && +t >= min && +t <= max ? +t : null; };
+  return { el: field(label, input), value: read, input };
+}
+const chips = (options, cur, f) => h('div', { class: 'wrap' }, Object.entries(options).map(([k, v]) => btn(Array.isArray(v) ? v[0] : v, () => f(k), String(cur) === k ? 'on' : '')));
+/** Координата с выбором формата; общий выбор на все поля окна. */
+function coordFields(list) {
+  const points = list.map(([, p]) => p.slice()), okay = list.map(() => true), box = h('div', { style: 'display:flex;flex-direction:column;gap:8px' });
+  const draw = () => box.replaceChildren(chips(C.FORMATS, S.fmt, k => { S.fmt = k; save(); drawStatus(); okay.fill(true); draw(); }),
+    ...list.map(([label], i) => {
+      const input = h('input', { value: C.formatCoord(points[i], S.fmt), autocomplete: 'off', autocapitalize: 'characters', spellcheck: false, oninput: () => {
+        const p = C.parseCoord(input.value, S.fmt); okay[i] = !!p; if (p) points[i] = p; input.classList.toggle('wrong', !p);
+      } });
+      return field(label, input);
+    }), hint(C.FORMATS[S.fmt][1]));
+  draw();
+  return { el: box, value: () => okay.every(Boolean) ? points : null };
+}
+function dialog(title, body, actions, cancel = 'Отмена') {
+  const d = h('dialog', { onclose: () => d.remove(), onclick: e => { if (e.target === d) d.close(); } });
+  const form = h('form', { onsubmit: e => { e.preventDefault(); const m = form.querySelector('.acts .main'); if (m) m.click(); } }, h('h2', {}, title), body,
+    h('div', { class: 'acts' }, cancel && btn(cancel, () => d.close()), actions.map(([t, f, cls]) => btn(t, async () => { if (await f() !== false) d.close(); }, cls))));
+  d.append(form); document.body.append(d); d.showModal();
+  if (document.activeElement && d.contains(document.activeElement)) document.activeElement.blur(); // не открывать клавиатуру сразу
+  return d;
+}
+const confirmBox = (title, text, action, f) => dialog(title, [hint(text)], [[action, f, 'bad']]);
+const invalid = () => { toast('Проверь поля, выделенные красным'); return false; };
+
+function homeDialog() {
+  const m = mission(), c = coordFields([['Где стоит', homePos()]]), alt = num('Высота над морем, м', m.home.alt, -500, 9000);
+  dialog('Home', [c.el, alt.el, hint('Место взлёта и возврата.')], [
+    ['Высота земли', async () => { const p = c.value(); if (!p) return invalid(); const g = await elevations(p); if (g) alt.input.value = g[0].toFixed(1); else toast('Высоту получить не удалось'); return false; }],
+    ['Сохранить', () => { const p = c.value(), a = alt.value(); if (!p || a === null) return invalid(); m.home = { lat: p[0][0], lon: p[0][1], alt: a }; commit(); }, 'main']]);
+}
+function wpDialog(w) {
+  selected = w.uid; drawMap();
+  let cmd = w.cmd, frame = w.frame, p = w.p.slice(), alt, c, params;
+  const body = h('div', { style: 'display:flex;flex-direction:column;gap:10px' });
+  const at = C.hasPos(w) ? [w.lat, w.lon] : [map.getCenter().wrap().lat, map.getCenter().wrap().lng];
+  const draw = () => {
+    const known = C.CMDS[cmd] || [C.cmdName(cmd), '', 1, 'Неизвестная команда, сохранится как есть', ['P1', 'P2', 'P3', 'P4']];
+    const list = { ...C.CMDS }; if (!list[cmd]) list[cmd] = known;
+    const sel = h('select', { onchange: () => { cmd = +sel.value; p = (C.CMDS[cmd] ? C.CMDS[cmd][5] : w.p).slice(); draw(); } }, Object.entries(list).map(([k, v]) => h('option', { value: k, selected: +k === cmd }, v[0])));
+    alt = c = null;
+    const parts = [field('Команда', sel), hint(known[3])];
+    if (known[2]) {
+      alt = num('Высота, м', w.alt, -500, 9000); c = coordFields([['Точка', at]]);
+      parts.push(chips({ 3: 'Над Home', 0: 'Над морем', 10: 'Над землёй' }, frame, k => { frame = +k; w.alt = alt.value() ?? w.alt; draw(); }), alt.el, c.el);
+    }
+    params = known[4].map((n, i) => n ? num(n, p[i], -1e6, 1e6) : null);
+    const shown = params.filter(Boolean).map(x => x.el);
+    for (let i = 0; i < shown.length; i += 2) parts.push(h('div', { class: 'row' }, shown.slice(i, i + 2)));
+    body.replaceChildren(...parts);
+  };
+  draw();
+  const d = dialog('Точка ' + (mission().wps.indexOf(w) + 1), [body], [
+    ['Удалить', () => setWps(mission().wps.filter(x => x !== w)), 'bad'],
+    ['Сохранить', () => {
+      const point = c && c.value(), a = alt && alt.value(), vals = params.map((x, i) => x ? x.value() : p[i]);
+      if ((c && !point) || (alt && a === null) || vals.includes(null)) return invalid();
+      setWps(mission().wps.map(x => x !== w ? x : { ...w, cmd, frame, p: vals, ...(c ? { lat: point[0][0], lon: point[0][1], alt: a } : {}) }));
+    }, 'main']]);
+  d.addEventListener('close', () => { selected = null; drawMap(); });
+}
+const COLORS = ['#0284c7', '#16a34a', '#eab308', '#a855f7', '#ef4444'];
+const swatches = (cur, f) => h('div', { class: 'wrap' }, COLORS.map(c => h('button', { type: 'button', class: 'sw' + (c === cur ? ' on' : ''), style: 'background:' + c, 'aria-label': 'Цвет ' + c, onclick: e => { f(c); [...e.target.parentNode.children].forEach(x => x.classList.toggle('on', x === e.target)); } })));
+function markerDialog(k) {
+  let color = k.color;
+  const name = h('input', { value: k.name, maxLength: 60 }), r = num('Радиус облёта, м', k.r || 0, 0, 50000), c = coordFields([['Где', [k.lat, k.lon]]]);
+  const lock = h('input', { type: 'checkbox', checked: k.locked });
+  dialog('Метка', [btn('Маршрут сюда', e => { e.target.closest('dialog').close(); routeDialog(k); }, 'main'),
+    field('Название', name), swatches(color, x => { color = x; }), r.el, hint('Маршрут обойдёт метку на этом расстоянии. 0 — не обходить.'), c.el,
+    h('label', { class: 'check' }, lock, h('span', {}, 'Не двигать пальцем'))], [
+    ['Удалить', () => { S.markers = S.markers.filter(x => x !== k); commit(); }, 'bad'],
+    ['Сохранить', () => {
+      const p = c.value(), rv = r.value(); if (!p || rv === null) return invalid();
+      Object.assign(k, { name: name.value.trim() || 'Метка', color, r: rv, lat: p[0][0], lon: p[0][1], locked: lock.checked }); commit();
+    }, 'main']]);
+}
+
+// ── маршруты ──
+const zonesFor = except => S.markers.filter(k => k !== except && k.r > 0).map(k => ({ lat: k.lat, lon: k.lon, r: k.r + S.weather.wind * 3, name: k.name })); // запас на снос в повороте
+const check = (text, on) => { const i = h('input', { type: 'checkbox', checked: on }); return { el: h('label', { class: 'check' }, i, h('span', {}, text)), get on() { return i.checked; } }; };
+const blockedText = () => S.weather.wind >= S.craft.speed ? 'Ветер не слабее скорости борта: против него не долететь.' : 'Метки перекрыли проход. Уменьши радиус облёта.';
+function abDialog() {
+  const hp = homePos(), c = coordFields([['Точка A', hp], ['Точка B', C.dest(hp, 45, 1000)]]);
+  const alt = num('Высота над Home, м', S.alt, 1, 9000), steps = num('Пром. точек', 2, 0, 30);
+  const t = check('Начать со взлёта (TAKEOFF)', true), l = check('Сесть в точке B (LAND)', false), r = check('Вернуться к Home (RTL)', true);
+  dialog('Маршрут A → B', [hint('Заменит текущий маршрут и перенесёт Home в A. Метки с радиусом облёта обойдёт.'), c.el, h('div', { class: 'row' }, alt.el, steps.el), t.el, l.el, r.el], [
+    ['Создать', async () => {
+      const p = c.value(), a = alt.value(), n = steps.value(); if (!p || a === null || n === null) return invalid();
+      const z = C.fitZones(zonesFor(), p), w = S.weather, sp = S.craft.speed;
+      const there = z.length ? C.findPath(p[0], p[1], z, sp, w.wind, w.dir) : p, back = z.length ? C.findPath(p[1], p[0], z, sp, w.wind, w.dir) : [p[1], p[0]];
+      if (!there || !back) { toast(blockedText()); return false; }
+      Object.assign(mission().home, { lat: p[0][0], lon: p[0][1] });
+      setWps(C.buildAB(there, back, a, Math.round(n), { takeoff: t.on, land: l.on, rtl: r.on })); fit(); refreshHomeAlt();
+    }, 'main']]);
+}
+function routeDialog(k) {
+  const avoid = S.markers.filter(x => x !== k && x.r > 0), agl = num('Высота над землёй, м', S.alt, 10, 1000), back = check('Вернуться к Home, тоже в обход', true);
+  dialog('Маршрут к «' + k.name + '»', [hint('Создаст новую миссию от Home до метки. Текущая сохранится. Ветер и рельеф подставятся сами.'), agl.el,
+    hint('Деревья, здания и провода в рельеф не входят.'),
+    hint(avoid.length ? 'Обойдёт: ' + avoid.map(x => `${x.name} (${x.r} м)`).join(', ') + '. К радиусу добавится запас на снос ветром.' : 'Обходить нечего: у меток не задан радиус облёта.'), back.el], [
+    ['Построить', async () => {
+      const a = agl.value(); if (a === null) return invalid();
+      if (busy) return false;
+      busy = true; toast('Считаю…');
+      try { return await buildRoute(k, a, back.on); } finally { busy = false; }
+    }, 'main']]);
+}
+async function buildRoute(k, agl, wantBack) {
+  const m = mission(), hp = homePos(), tp = [k.lat, k.lon], warn = [];
+  if (C.dist(hp, tp) < 30) { toast('Метка стоит прямо на Home'); return false; }
+  if (!S.weather.manual && !(await fetchWeather(hp))) warn.push(S.weather.loaded ? 'Погоду обновить не удалось, взята прошлая.' : 'Погоды нет: ветер не учтён.');
+  const w = S.weather, sp = S.craft.speed, z = C.fitZones(zonesFor(k), [hp, tp]);
+  const small = z.filter(x => x.reduced).map(x => x.name), dropped = zonesFor(k).filter(x => !z.some(y => y.lat === x.lat && y.lon === x.lon)).map(x => x.name);
+  if (small.length + dropped.length) warn.push('Слишком близко к Home или к цели, радиус облёта уменьшен: ' + [...small, ...dropped].join(', ') + '.');
+  const there = C.findPath(hp, tp, z, sp, w.wind, w.dir), back = wantBack ? C.findPath(tp, hp, z, sp, w.wind, w.dir) : [];
+  if (!there || !back) { dialog('Маршрут не построен', [hint(blockedText())], [], 'Понятно'); return; }
+  const { points, corners } = C.samplePath([...there, ...back.slice(1)], 50), ground = await elevations(points);
+  if (!ground) warn.push('Рельефа нет: высота взята над Home, холмы не учтены.');
+  const g = ground || points.map(() => m.home.alt), r = C.withAltitudes(points, corners, g, g[0], agl, sp + w.wind);
+  const wps = [C.wp(22, r[0]), ...r.slice(1).map(x => C.wp(16, x))]; if (wantBack) wps.push(C.wp(20));
+  const nm = newMission('К метке ' + k.name, { ...m.home, alt: g[0] }, wps);
+  S.missions.push(nm); S.active = nm.id; commit(); fit();
+  const s = getStats();
+  if (w.loaded && s.badge.level !== 'ok') warn.push('Погода: ' + s.badge.text + '.');
+  if (s.range > 0 && s.reserve < 0) warn.push(`Дальности не хватает: нужно ${C.formatDist(s.round)}, расчётная ${C.formatDist(s.range)}.`);
+  if (!wantBack) warn.push('В конце нет посадки и возврата: добавь LAND или RTL.');
+  const line = t => h('div', {}, t);
+  dialog(nm.name, [line(`Путь ${C.formatDist(s.total)}, время ${C.formatTime(s.time)}`), w.loaded && line(`Ветер ${Math.round(w.wind)} м/с, дует с ${C.formatAngle(w.dir, S.unit)}`),
+    line(`Высота над Home от ${Math.min(...r.map(x => x.alt))} до ${Math.max(...r.map(x => x.alt))} м`), line('Обойдено меток: ' + z.length), ...warn.map(t => h('div', { class: 'warn' }, t))], [], 'Показать на карте');
+}
+
+// ── погода и рельеф ──
+async function getJson(url) { const r = await fetch(url, { signal: AbortSignal.timeout(12000) }); if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }
+async function fetchWeather(p) {
+  try {
+    const c = (await getJson(`https://api.open-meteo.com/v1/forecast?latitude=${p[0].toFixed(3)}&longitude=${p[1].toFixed(3)}&current=temperature_2m,relative_humidity_2m,wind_speed_10m,wind_direction_10m&wind_speed_unit=ms`)).current;
+    S.weather = { loaded: true, wind: c.wind_speed_10m, dir: c.wind_direction_10m, temp: c.temperature_2m, hum: c.relative_humidity_2m };
+    save(); return true;
+  } catch (e) { return false; }
+}
+// Плитки высот остаются в браузере навсегда и второй раз не качаются
+const demMem = new Map(), demUrl = t => `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${C.DZ}/${t[0]}/${t[1]}.png`;
+async function demBlob(t) {
+  const url = demUrl(t), store = 'caches' in window ? await caches.open('map2-dem').catch(() => null) : null, hit = store && await store.match(url);
+  if (hit) return hit.blob();
+  const r = await fetch(url, { signal: AbortSignal.timeout(20000) });
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  if (store) await store.put(url, r.clone()).catch(() => {});
+  return r.blob();
+}
+async function demData(t) {
+  const key = t.join('/');
+  if (!demMem.has(key)) {
+    const bmp = await createImageBitmap(await demBlob(t), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
+    const cv = h('canvas', { width: 256, height: 256 }), x = cv.getContext('2d', { willReadFrequently: true });
+    x.drawImage(bmp, 0, 0);
+    const d = x.getImageData(0, 0, 256, 256).data, out = new Float32Array(65536);
+    for (let i = 0; i < 65536; i++) out[i] = C.demDecode(d[i * 4], d[i * 4 + 1], d[i * 4 + 2]);
+    if (demMem.size > 40) demMem.delete(demMem.keys().next().value);
+    demMem.set(key, out);
+  }
+  return demMem.get(key);
+}
+async function elevations(points) {
+  try {
+    const tiles = new Map(points.map(p => { const t = C.demTile(p[0], p[1]); return [t.join('/'), t]; })), data = new Map();
+    await Promise.all([...tiles].map(async ([k, t]) => data.set(k, await demData(t))));
+    return points.map(p => { const t = C.demTile(p[0], p[1]); return C.demSample(data.get(t.join('/')), t, p[0], p[1]); });
+  } catch (e) {
+    if (points.length > 500) return null;
+    try { // запасной источник, до 100 точек за раз
+      const out = [];
+      for (let i = 0; i < points.length; i += 100) {
+        const q = points.slice(i, i + 100);
+        out.push(...(await getJson(`https://api.open-meteo.com/v1/elevation?latitude=${q.map(p => p[0].toFixed(5))}&longitude=${q.map(p => p[1].toFixed(5))}`)).elevation);
+      }
+      return out.length === points.length && out.every(Number.isFinite) ? out : null;
+    } catch (e2) { return null; }
+  }
+}
+async function refreshHomeAlt() {
+  const m = mission(), at = homePos(), g = await elevations([at]);
+  if (g && m.home.lat === at[0] && m.home.lon === at[1]) { m.home.alt = Math.round(g[0] * 10) / 10; commit(); }
+}
+async function downloadDem() {
+  if (demText.startsWith('Скачиваю')) return;
+  const tiles = C.demTilesAround(homePos(), 30); let done = 0, next = 0;
+  const show = t => { demText = t; const e = $('#dem'); if (e) e.textContent = t; };
+  show(`Скачиваю: 0 из ${tiles.length}`);
+  await Promise.all([0, 1, 2, 3].map(async () => { while (next < tiles.length) { const t = tiles[next++]; try { await demBlob(t); show(`Скачиваю: ${++done} из ${tiles.length}`); } catch (e) { /* посчитаем как нескачанную */ } } }));
+  show(done === tiles.length ? 'Готово: рельеф 30 км вокруг Home сохранён' : `Скачано ${done} из ${tiles.length}. Проверь сеть и нажми ещё раз`);
+}
+
+// ── моя позиция и компас ──
+function locate() {
+  if (!navigator.geolocation) return toast('Браузер не даёт геолокацию');
+  toast('Ищу спутники, до 30 секунд…');
+  navigator.geolocation.getCurrentPosition(p => {
+    me = { lat: p.coords.latitude, lon: p.coords.longitude, acc: p.coords.accuracy }; map.setView([me.lat, me.lon], Math.max(16, map.getZoom())); drawMap(); positionDialog();
+  }, e => toast(e.code === 1 ? 'Нет разрешения на геолокацию' : 'Позиция не найдена: включи геолокацию и выйди под открытое небо'), { enableHighAccuracy: true, maximumAge: 0, timeout: 30000 });
+}
+function positionDialog() {
+  const go = f => () => { f(); commit(); refreshHomeAlt(); };
+  dialog('Моя позиция', [h('div', {}, C.formatCoord([me.lat, me.lon], S.fmt)), h('div', { class: me.acc > 30 ? 'warn' : 'dim' }, `Точность ±${Math.round(me.acc)} м`)], [
+    ['Сохранить метку', () => { S.markers.push({ uid: C.uid(), lat: me.lat, lon: me.lon, name: 'Моя позиция', color: '#0284c7', r: 0, locked: false }); commit(); }],
+    ['Новая миссия отсюда', go(() => { const m = newMission('Миссия ' + (S.missions.length + 1), { lat: me.lat, lon: me.lon, alt: mission().home.alt }); S.missions.push(m); S.active = m.id; })],
+    ['Перенести Home сюда', go(() => Object.assign(mission().home, { lat: me.lat, lon: me.lon })), 'main']], 'Закрыть');
+}
+const compassEvent = 'ondeviceorientationabsolute' in window ? 'deviceorientationabsolute' : 'deviceorientation';
+let lastCompass = 0;
+function onCompass(e) {
+  const raw = e.webkitCompassHeading ?? (e.absolute && e.alpha !== null ? 360 - e.alpha : null);
+  if (raw === null || Date.now() - lastCompass < 200) return;
+  lastCompass = Date.now();
+  // Датчик даёт магнитный азимут, луч строим от истинного севера
+  S.az = C.mod(raw + (screen.orientation ? screen.orientation.angle : 0) + magneticDeclination(...homePos()), 360);
+  drawStatus(); drawMap(); const el = $('#az'); if (el) el.textContent = C.formatAngle(S.az, S.unit);
+}
+async function toggleCompass() {
+  if (compassOn) { removeEventListener(compassEvent, onCompass); compassOn = false; save(); return drawPanel(); }
+  try { if (window.DeviceOrientationEvent && DeviceOrientationEvent.requestPermission && await DeviceOrientationEvent.requestPermission() !== 'granted') return toast('Нет разрешения на компас'); } catch (e) { return toast('Нет разрешения на компас'); }
+  addEventListener(compassEvent, onCompass); compassOn = true; lastCompass = 0; drawPanel();
+  setTimeout(() => { if (compassOn && !lastCompass) { toast('Компас в этом устройстве не отвечает'); toggleCompass(); } }, 3000);
+}
+
+// ── файлы ──
+const picker = h('input', { type: 'file', style: 'display:none', onchange: async () => {
+  const f = picker.files[0]; picker.value = ''; if (!f) return;
+  const r = C.parseFile(await f.text(), mission().home);
+  if (r.error) return dialog('Файл не открыт', [hint(r.error)], [], 'Понятно');
+  const m = newMission(f.name.replace(/\.(waypoints|txt)$/i, '') || 'Из файла', r.home, r.wps);
+  S.missions.push(m); S.active = m.id; commit(); fit(); toast(`Открыто точек: ${r.wps.length}` + (r.skipped ? `, пропущено строк: ${r.skipped}` : ''));
+} });
+document.body.append(picker);
+function saveFile() {
+  const m = mission(), url = URL.createObjectURL(new Blob([C.buildFile(m.home, m.wps)], { type: 'application/octet-stream' }));
+  h('a', { href: url, download: (m.name.replace(/[^\p{L}\p{N} ._-]/gu, '').trim() || 'mission') + '.waypoints' }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
+// ── меню ──
+const TABS = { mission: 'МИССИЯ', markers: 'МЕТКИ', weather: 'ПОГОДА', compass: 'КОМПАС' };
+function openTab(t) { tab = t; $('#panel').hidden = false; drawPanel(true); }
+function closePanel() { $('#panel').hidden = true; }
+function drawPanel(top) {
+  const p = $('#panel'); if (p.hidden) return;
+  const old = p.querySelector('.body'), y = old && !top ? old.scrollTop : 0, body = h('div', { class: 'body' }, PANELS[tab]());
+  p.replaceChildren(h('div', { class: 'tabs' }, Object.entries(TABS).map(([k, v]) => btn(v, () => openTab(k), k === tab ? 'on' : '')), h('button', { onclick: closePanel, 'aria-label': 'Закрыть' }, '✕')), body);
+  body.scrollTop = y;
+}
+const go = (lat, lon) => { if (innerWidth < 760) closePanel(); map.setView([lat, lon], Math.max(15, map.getZoom())); };
+const move = (i, d) => { const a = mission().wps.slice(), j = i + d; if (!a[j]) return; [a[i], a[j]] = [a[j], a[i]]; setWps(a); };
+const PANELS = {
+  mission() {
+    const m = mission(), s = getStats();
+    const sel = h('select', { onchange: () => { S.active = sel.value; commit(); fit(); } }, S.missions.map(x => h('option', { value: x.id, selected: x.id === m.id }, x.name)));
+    const alt = num('Высота новых точек, м', S.alt, 1, 9000, v => { if (v !== null) { S.alt = v; save(); } });
+    const rename = () => { const i = h('input', { value: m.name, maxLength: 60 }); dialog('Название миссии', [i], [['Сохранить', () => { m.name = i.value.trim() || m.name; commit(); }, 'main']]); };
+    return [field('Миссия', sel),
+      h('div', { class: 'wrap' }, btn('Новая', () => { const n = newMission('Миссия ' + (S.missions.length + 1), m.home); S.missions.push(n); S.active = n.id; commit(); }), btn('Имя', rename),
+        btn('Удалить', () => confirmBox('Удалить миссию?', `«${m.name}» пропадёт без возможности вернуть.`, 'Удалить', () => { S.missions = S.missions.filter(x => x !== m); if (!S.missions.length) S.missions.push(newMission('Миссия 1', m.home)); S.active = S.missions[0].id; commit(); fit(); }), 'bad')),
+      h('div', { class: 'row' }, btn('Открыть файл', () => picker.click()), btn('Сохранить файл', saveFile)), hint('Файлы .waypoints открываются в Mission Planner и в приложении Map2.'),
+      btn('Маршрут A → B', abDialog),
+      s.total > 0 && h('div', {}, `Путь ${C.formatDist(s.total)} · ${C.formatTime(s.time)}`, h('br'), s.range ? h('span', { class: s.reserve < 0 ? 'err' : 'dim' }, `Дальность ${C.formatDist(s.range)}, запас ${s.reserve < 0 ? '−' : ''}${C.formatDist(Math.abs(s.reserve))}`) : h('span', { class: 'err' }, 'Погода не позволяет лететь')),
+      h('h3', {}, 'НОВЫЕ ТОЧКИ'), chips({ 3: 'Над Home', 0: 'Над морем', 10: 'Над землёй' }, S.frame, k => { S.frame = +k; commit(); }), alt.el,
+      h('h3', {}, `МАРШРУТ (${m.wps.length})`),
+      h('div', { class: 'item' }, h('span', { class: 'num', style: 'background:#16a34a' }, 'H'), h('div', { onclick: homeDialog }, 'Home', h('small', {}, `${Math.round(m.home.alt)} м над морем`)), btn('Где', () => go(m.home.lat, m.home.lon))),
+      m.wps.map((w, i) => h('div', { class: 'item' }, h('span', { class: 'num', style: 'background:' + C.cmdColor(w.cmd) }, i + 1),
+        h('div', { onclick: () => wpDialog(w) }, C.cmdName(w.cmd), h('small', {}, C.hasCoords(w.cmd) ? `${Math.round(w.alt)} м ${{ 0: 'над морем', 10: 'над землёй' }[w.frame] || 'над Home'}` : (C.CMDS[w.cmd] || [])[3] || '')),
+        h('button', { onclick: () => move(i, -1), disabled: !i, 'aria-label': 'Выше' }, '↑'), h('button', { onclick: () => move(i, 1), disabled: i === m.wps.length - 1, 'aria-label': 'Ниже' }, '↓'))),
+      h('div', { class: 'wrap' }, btn('+ Команда', () => { const w = C.wp(178); setWps([...m.wps, w]); wpDialog(w); }), btn('+ RTL', () => setWps([...m.wps, C.wp(20)])),
+        m.wps.length > 0 && btn('Очистить', () => confirmBox('Очистить маршрут?', 'Все точки этой миссии будут удалены.', 'Очистить', () => setWps([])), 'bad'))];
+  },
+  markers() {
+    const hp = homePos();
+    return [h('span', { class: 'dim' }, 'Цвет новых меток'), swatches(S.color, c => { S.color = c; save(); }),
+      btn('+ Метка по координатам', () => { const c = map.getCenter().wrap(), f = coordFields([['Где', [c.lat, c.lng]]]), n = h('input', { value: nextMarkerName(), maxLength: 60 });
+        dialog('Новая метка', [field('Название', n), f.el], [['Добавить', () => { const p = f.value(); if (!p) return invalid(); S.markers.push({ uid: C.uid(), lat: p[0][0], lon: p[0][1], name: n.value.trim() || 'Метка', color: S.color, r: 0, locked: false }); commit(); map.panTo(p[0]); }, 'main']]); }),
+      hint('Азимут — от Home на метку, обратный — с метки на Home, от истинного севера.'),
+      S.markers.map(k => { const b = C.bearing(hp, [k.lat, k.lon]);
+        return h('div', { class: 'item' }, h('span', { class: 'num', style: 'background:' + k.color }, k.color === '#ef4444' ? '!' : ''),
+          h('div', { onclick: () => markerDialog(k) }, k.name, h('small', {}, `Аз ${C.formatAngle(b, S.unit)} · обр ${C.formatAngle(b + 180, S.unit)} · ${C.formatDist(C.dist(hp, [k.lat, k.lon]))}` + (k.r > 0 ? ` · облёт ${k.r} м` : ''))), btn('Где', () => go(k.lat, k.lon))); }),
+      S.markers.length > 0 && btn('Удалить все метки', () => confirmBox('Удалить все метки?', 'Вернуть их будет нельзя.', 'Удалить', () => { S.markers = []; commit(); }), 'bad')];
+  },
+  weather() {
+    const w = S.weather, c = S.craft;
+    const set = k => v => { if (v === null) return; S.weather = { ...S.weather, [k]: v, loaded: true, manual: true }; save(); drawStatus(); };
+    const setC = k => v => { if (v === null) return; c[k] = v; save(); drawStatus(); };
+    return [btn('Загрузить погоду у Home', async () => { toast(await fetchWeather(homePos()) ? 'Погода обновлена' : 'Погоду загрузить не удалось'); render(); }, 'main'),
+      hint(w.manual ? 'Введено вручную. Маршруты берут эти числа.' : w.loaded ? 'Текущая погода, Open-Meteo.' : 'Погода не загружена. Можно ввести вручную.'),
+      h('div', { class: 'row' }, num('Ветер, м/с', w.wind, 0, 60, set('wind')).el, num('Дует с, °', Math.round(w.dir), 0, 360, set('dir')).el),
+      h('div', { class: 'row' }, num('Температура, °C', w.temp, -60, 60, set('temp')).el, num('Влажность, %', w.hum, 0, 100, set('hum')).el),
+      h('h3', {}, 'БОРТ'), h('div', { class: 'row' }, num('Скорость, м/с', c.speed, 1, 100, setC('speed')).el, num('Дальность, км', c.range, 1, 1000, setC('range')).el), num('Нагрузка, %', c.payload, 0, 100, setC('payload')).el,
+      hint('Дальность — сколько борт пролетает в штиль без нагрузки.'),
+      h('h3', {}, 'РЕЛЬЕФ БЕЗ СЕТИ'), btn('Скачать 30 км вокруг Home', downloadDem), h('p', { class: 'hint', id: 'dem' }, demText || 'Около 10 МБ. Источник: Terrain Tiles (Mapzen, SRTM, USGS и другие).')];
+  },
+  compass() {
+    const exact = h('input', { placeholder: S.unit === 'mil60' ? 'Например 36-00' : 'Число', autocomplete: 'off', oninput: () => exact.classList.toggle('wrong', C.parseAngle(exact.value, S.unit) === null) });
+    const ray = h('input', { type: 'checkbox', checked: S.ray, onchange: () => { S.ray = ray.checked; save(); drawMap(); } });
+    return [chips(C.UNITS, S.unit, k => { S.unit = k; commit(); }), hint('60-00 — советская буссоль и компас, 6400 — НАТО.'),
+      h('div', { id: 'az', class: 'warn', style: 'font-size:34px;text-align:center' }, C.formatAngle(S.az, S.unit)),
+      btn(compassOn ? 'Остановить компас' : 'Взять с компаса', toggleCompass, compassOn ? 'on' : ''),
+      h('input', { type: 'range', min: 0, max: 359, value: Math.round(S.az) % 360, 'aria-label': 'Азимут', disabled: compassOn, oninput: e => { S.az = +e.target.value; $('#az').textContent = C.formatAngle(S.az, S.unit); drawStatus(); if (S.ray) drawMap(); }, onchange: save }),
+      h('div', { class: 'row' }, exact, btn('Задать', () => { const v = C.parseAngle(exact.value, S.unit); if (v === null) return toast('Не понял число'); S.az = v; commit(); })),
+      h('label', { class: 'check' }, ray, h('span', {}, 'Луч от Home на карте')), hint(`Отсчёт от истинного севера. Магнитное склонение у Home ${magneticDeclination(...homePos()).toFixed(1).replace('.', ',')}°, для компаса уже учтено.`)];
+  },
+};
+
+fit(); setLayer(S.layer); render();
+addEventListener('keydown', e => { if (e.key === 'Escape' && !document.querySelector('dialog')) closePanel(); });
+if ('serviceWorker' in navigator && isSecureContext) navigator.serviceWorker.register('sw.js').catch(() => {});
+if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
