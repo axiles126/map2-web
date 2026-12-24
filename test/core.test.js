@@ -59,3 +59,15 @@ test('действия привязаны к своей точке', () => {
   const at = o => C.wp(16, { lat: 50, lon: 30, ...o }), w = [C.wp(178), C.wp(22, { lat: 50, lon: 30 }), at(), C.wp(183), C.wp(201, { lat: 50, lon: 31 }), at(), C.wp(20), C.wp(181)];
   assert.deepEqual([...C.actionsAt(w)].map(([k, v]) => [k, v.length]), [[-1, 2], [1, 0], [2, 2], [5, 0]]);
 });
+test('график высот', () => {
+  const home = { lat: A[0], lon: A[1], alt: 100 }, at = (cmd, p, alt, frame = 3) => C.wp(cmd, { lat: p[0], lon: p[1], alt, frame }), M = C.dest(A, 90, 2000);
+  const wps = [at(22, A, 50), at(16, M, 80), C.wp(183), at(16, B, 60), C.wp(20), at(16, M, 5)], path = C.profilePath(home, wps);
+  assert.deepEqual(path.nodes.map(n => n.label), ['H', '1', '2', '4', '5']);
+  const hill = path.points.map(p => 100 + Math.max(0, 70 - Math.abs(C.dist(A, p) - 3000) * 0.1)), r = C.profile(home, wps, path, hill);
+  near(r.total, 8000, 2); near(C.flightAt(r.flight, 2000), 180, 1); near(C.flightAt(r.flight, 3000), 170, 1); near(r.min.clear, -10, 1.5); near(r.min.d % 2000, 1000, 40);
+  const t = C.profile(home, [at(22, A, 50, 10), at(16, B, 50, 10)], C.profilePath(home, [at(22, A, 50, 10), at(16, B, 50, 10)]), hill.slice(0, C.profilePath(home, [at(22, A, 50, 10), at(16, B, 50, 10)]).points.length).map(() => 120));
+  near(t.min.clear, 50, .01);
+  const flat = C.profilePath(home, [at(16, M, 60), at(21, B, 0)]), f = C.profile(home, [at(16, M, 60), at(21, B, 0)], flat, flat.points.map(() => 100));
+  near(f.min.clear, 60, .01); assert.equal(f.flight.at(-1).alt, 100);
+  assert.deepEqual(C.ticks(0, 8, 4), [0, 2, 4, 6, 8]);
+});

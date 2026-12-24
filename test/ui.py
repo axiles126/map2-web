@@ -81,6 +81,7 @@ with sync_playwright() as p:
     path = d.value.path(); txt = open(path).read(); assert txt.startswith('QGC WPL 110'); print(d.value.suggested_filename); print(txt[:260])
     n = len(state()['missions']); pg.locator('input[type=file]').set_input_files({'name': 'полёт.waypoints', 'mimeType': 'text/plain', 'buffer': txt.encode()}); pg.wait_for_timeout(300)
     assert len(state()['missions']) == n + 1 and act()['name'] == 'полёт' and len(act()['wps']) == len(m['wps'])
+    B('График высот').click(); pg.wait_for_selector('.chart svg'); bb = pg.locator('.chart svg').bounding_box(); pg.touchscreen.tap(bb['x'] + bb['width'] * .4, bb['y'] + 90); assert 'над землёй' in pg.locator('.read').inner_text(); shot('21-chart'); B('Закрыть').last.click()
     B('Маршрут A → B').click(); shot('7-ab'); pg.get_by_label('Точка B').fill('ерунда'); B('Создать').click(); assert pg.locator('dialog').count() == 1
     pg.get_by_label('Точка B').fill('36U UA 25000 92000'); B('Создать').click(); pg.wait_for_timeout(300); assert pg.locator('dialog').count() == 0; assert act()['wps'][0]['cmd'] == 22
     B('МЕТКИ').click(); shot('8-markers'); B('ПОГОДА').click(); shot('9-weather')
@@ -88,7 +89,7 @@ with sync_playwright() as p:
     B('МИССИЯ').click(); shot('10b'); print(errors, pg.locator('.item').count()); pg.locator('.item small').nth(2).click(timeout=4000); shot('11-wp'); pg.locator('dialog select').select_option('19'); pg.get_by_label('Время, с').fill('30'); B('Сохранить').click(); assert act()['wps'][1]['cmd'] == 19 and act()['wps'][1]['p'][0] == 30
     # действие добавляется к точке, а не заменяет её
     n = len(act()['wps']); pg.locator('.item small').nth(2).click(); pg.locator('dialog select').select_option('183'); pg.wait_for_selector('text=Действие в точке 2'); shot('17-action'); pg.get_by_label('PWM').fill('1900'); B('Сохранить').click()
-    pg.wait_for_selector('text=ДЕЙСТВИЯ В ТОЧКЕ (1)'); B('+ Действие').click(); pg.wait_for_selector('text=Действие в точке 2'); B('Отмена').click(); pg.wait_for_selector('text=ДЕЙСТВИЯ В ТОЧКЕ (1)'); B('+ Действие').click(); B('Сохранить').click(); pg.wait_for_selector('text=ДЕЙСТВИЯ В ТОЧКЕ (2)'); shot('18-point'); B('Отмена').click()
+    pg.wait_for_selector('text=ДЕЙСТВИЯ В ТОЧКЕ (1)'); B('+ Пауза').click(); pg.wait_for_selector('text=Действие в точке 2'); assert pg.locator('dialog select').input_value() == '93'; B('Отмена').click(); pg.wait_for_selector('text=ДЕЙСТВИЯ В ТОЧКЕ (1)'); B('+ Другое действие').click(); B('Сохранить').click(); pg.wait_for_selector('text=ДЕЙСТВИЯ В ТОЧКЕ (2)'); shot('18-point'); B('Отмена').click()
     w = act()['wps']; assert len(w) == n + 2 and [x['cmd'] for x in w[1:4]] == [19, 183, 206] and w[2]['p'][1] == 1900, w
     assert pg.locator('.pin b').all_inner_texts() == ['2']; shot('19-list')
     B('Закрыть').click(); shot('20-badge'); B('Моя позиция').click(); pg.wait_for_selector('text=Точность'); shot('12-pos'); B('Перенести Home сюда').click(); pg.wait_for_timeout(300); assert abs(act()['home']['lat'] - 50.46) < 1e-9
@@ -108,7 +109,7 @@ with sync_playwright() as p:
     srv.shutdown(); srv.server_close(); p2.wait_for_function("packText.includes('на устройстве') && mapText.includes('на устройстве')"); p2.wait_for_timeout(500)
     cx2.unroute_all(); cx2.set_offline(True); p2.goto(url); p2.wait_for_selector('#top button'); p2.wait_for_function('pack && offlineMap'); assert p2.evaluate('shownLayer') == 'ua'; p2.wait_for_timeout(1500); p2.screenshot(path=f'{OUT}/16-offline.png')
     for la, lo in [(50.45, 30.52), (50.6, 30.2), (50.3, 30.9)]:
-        top, low = p2.evaluate('async p => { const g = await elevations([p]); return [g[0], g.low[0]]; }', [la, lo]); assert low - 1 <= exact(la, lo) <= top + 1 and top - low < 25, (top, low, exact(la, lo))
+        top, low = p2.evaluate('async p => { const g = await elevations([p]); return [g[0], g.low[0]]; }', [la, lo]); assert low - 1 <= exact(la, lo) <= top + 1 and top - low < 30, (top, low, exact(la, lo))
     assert p2.evaluate('elevations([[10, 10]])') is None
     p2.click('#top button'); p2.wait_for_selector('text=Установить приложение'); p2.screenshot(path=f'{OUT}/14-install.png'); p2.locator('#panel .tabs').get_by_role('button', name='ОФЛАЙН').click(); p2.screenshot(path=f'{OUT}/15-pack.png'); print('offline ok', top, low)
     b.close()

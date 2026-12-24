@@ -385,6 +385,65 @@ function demTilesAround(p, km) {
   return out;
 }
 
+// ── график высот ──
+/** Точки, над которыми пройдёт борт, до первого RTL включительно. Шаг подбирается под длину. */
+function profilePath(home, wps) {
+  const nodes = [{ at: [home.lat, home.lon], label: 'H', start: true }];
+  for (let i = 0; i < wps.length; i++) {
+    const w = wps[i];
+    if (w.cmd === 20) { nodes.push({ at: [home.lat, home.lon], label: String(i + 1), rtl: true }); break; }
+    if (NAV.has(w.cmd) && hasPos(w)) nodes.push({ at: [w.lat, w.lon], label: String(i + 1), w });
+  }
+  const step = Math.max(30, pathLength(nodes.map(n => n.at)) / 600), points = [nodes[0].at], legs = [];
+  for (let k = 1; k < nodes.length; k++) {
+    const a = nodes[k - 1].at, b = nodes[k].at, n = Math.max(1, Math.ceil(dist(a, b) / step)), from = points.length - 1;
+    for (let i = 1; i <= n; i++) points.push([a[0] + (b[0] - a[0]) * i / n, a[1] + (b[1] - a[1]) * i / n]);
+    legs.push([from, points.length - 1]);
+  }
+  return { nodes, points, legs };
+}
+/** Высоты борта и земли вдоль пути, м над морем. low — нижняя граница высоты у Home, если источник её знает. */
+function profile(home, wps, path, ground, low) {
+  const d = [0];
+  for (let i = 1; i < path.points.length; i++) d.push(d[i - 1] + dist(path.points[i - 1], path.points[i]));
+  const base = low === undefined ? ground[0] : low, flight = [], marks = [{ d: 0, alt: base, label: 'H', ground: base }];
+  // Встроенные высоты дают у Home самую низкую и самую высокую точку клетки: рядом с ним запас по ним не судим
+  const home0 = [home.lat, home.lon], near = i => low !== undefined && dist(home0, path.points[i]) < 250;
+  let alt = base, up = false, min = null;
+  path.legs.forEach(([from, to], k) => {
+    const n = path.nodes[k + 1], g = ground[to];
+    const land = n.w && (n.w.cmd === 21 || n.w.cmd === 85), lift = n.w && (n.w.cmd === 22 || n.w.cmd === 84), terrain = n.w && n.w.frame === 10 && !land;
+    const target = n.rtl || land ? alt : n.w.frame === 0 ? n.w.alt : terrain ? g + n.w.alt : base + n.w.alt;
+    const prevTerrain = k > 0 && path.nodes[k].w && path.nodes[k].w.frame === 10, start = alt;
+    for (let i = from; i <= to; i++) {
+      const t = d[to] === d[from] ? 1 : (d[i] - d[from]) / (d[to] - d[from]);
+      const v = lift && !up ? target : terrain && prevTerrain ? ground[i] + (start - ground[from]) * (1 - t) + (target - g) * t : start + (target - start) * t;
+      flight.push({ d: d[i], alt: v });
+      // Набор с земли без команды взлёта в запас не считаем: там борт и должен быть низко
+      if ((up || lift) && !near(i)) { const c = v - ground[i]; if (!min || c < min.clear) min = { clear: c, d: d[i], i }; }
+    }
+    if (lift || !up) up = true;
+    alt = target; marks.push({ d: d[to], alt, label: n.label, ground: dist(home0, n.at) < 1 ? base : g, land: land || n.rtl });
+    if (land) { flight.push({ d: d[to], alt: g }); alt = g; up = false; }
+    if (n.rtl) flight.push({ d: d[to], alt: ground[to] });
+  });
+  return { d, ground, flight, marks, min, total: d[d.length - 1] };
+}
+/** Высота борта на расстоянии x. */
+function flightAt(flight, x) {
+  for (let i = 1; i < flight.length; i++) {
+    const a = flight[i - 1], b = flight[i];
+    if (x <= b.d && b.d > a.d) return a.alt + (b.alt - a.alt) * clamp((x - a.d) / (b.d - a.d), 0, 1);
+  }
+  return flight.length ? flight[flight.length - 1].alt : 0;
+}
+/** Круглые деления оси. */
+function ticks(lo, hi, count) {
+  const raw = (hi - lo) / count || 1, p = 10 ** Math.floor(Math.log10(raw)), step = [1, 2, 5, 10].map(k => k * p).find(s => s >= raw), out = [];
+  for (let v = Math.ceil(lo / step) * step; v <= hi + 1e-9; v += step) out.push(+v.toFixed(6));
+  return out;
+}
+
 // ── встроенные высоты Украины (tools/build_dem.py) ──
 /** Блок и номер клетки в нём. */
 function packCell(lat, lon) {
@@ -398,6 +457,6 @@ function packDecode(b) {
   return { top, low };
 }
 
-const api = { actionsAt, packCell, packDecode, CMDS, FORMATS, UNITS, DZ, cmdName, cmdColor, hasCoords, hasPos, uid, wp, mod, clamp, dist, bearing, dest, pathLength, formatCoord, parseCoord, formatAngle, parseAngle, formatDist, formatTime, groundSpeed, fitZones, findPath, samplePath, withAltitudes, buildAB, stats, weatherBadge, remapJumps, buildFile, parseFile, demTile, demDecode, demSample, demTilesAround };
+const api = { profilePath, profile, flightAt, ticks, actionsAt, packCell, packDecode, CMDS, FORMATS, UNITS, DZ, cmdName, cmdColor, hasCoords, hasPos, uid, wp, mod, clamp, dist, bearing, dest, pathLength, formatCoord, parseCoord, formatAngle, parseAngle, formatDist, formatTime, groundSpeed, fitZones, findPath, samplePath, withAltitudes, buildAB, stats, weatherBadge, remapJumps, buildFile, parseFile, demTile, demDecode, demSample, demTilesAround };
 if (typeof module !== 'undefined') module.exports = api; else root.Core = api;
 })(this);

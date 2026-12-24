@@ -169,7 +169,7 @@ function dialog(title, body, actions, cancel = 'Отмена') {
   const d = h('dialog', { onclose: () => d.remove(), onclick: e => { if (e.target === d) d.close(); } });
   const form = h('form', { onsubmit: e => { e.preventDefault(); const m = form.querySelector('.acts .main'); if (m) m.click(); } }, h('h2', {}, title), body,
     h('div', { class: 'acts' }, cancel && btn(cancel, () => d.close()), actions.map(([t, f, cls]) => btn(t, async () => { if (await f() !== false) d.close(); }, cls))));
-  d.append(form); document.body.append(d); d.showModal();
+  d.append(form); document.body.append(d); d.showModal(); d.scrollTop = 0;
   if (document.activeElement && d.contains(document.activeElement)) document.activeElement.blur(); // не открывать клавиатуру сразу
   return d;
 }
@@ -182,6 +182,7 @@ function homeDialog() {
     ['Высота земли', async () => { const p = c.value(); if (!p) return invalid(); const g = await elevations(p); if (g) alt.input.value = g[0].toFixed(1); else toast('Высоту получить не удалось'); return false; }],
     ['Сохранить', () => { const p = c.value(), a = alt.value(); if (!p || a === null) return invalid(); m.home = { lat: p[0][0], lon: p[0][1], alt: a }; commit(); }, 'main']]);
 }
+const QUICK = [183, 93]; // серво и пауза: отдельно от общего списка
 const isAction = w => !C.hasCoords(w.cmd) || w.cmd === 201;
 const byUid = uid => mission().wps.find(x => x.uid === uid);
 /** Новое действие после точки hostUid и её прежних действий; без точки — в конец. Отмена его убирает. */
@@ -199,6 +200,8 @@ function wpDialog(w, { back, fresh } = {}) {
   const body = h('div', { style: 'display:flex;flex-direction:column;gap:10px' }), host = byUid(back);
   const near = host || w, at = C.hasPos(near) ? [near.lat, near.lon] : [map.getCenter().wrap().lat, map.getCenter().wrap().lng];
   const option = (k, v) => h('option', { value: k, selected: +k === cmd }, v[0] + ' — ' + v[3]);
+  const groups = list => [['Частые действия', list.filter(([k]) => QUICK.includes(+k))], ['Другие действия', list.filter(([k]) => !QUICK.includes(+k))]]
+    .filter(([, l]) => l.length).map(([label, l]) => h('optgroup', { label }, l.map(([k, v]) => option(k, v))));
   const store = () => {
     const point = c && c.value(), a = alt && alt.value(), vals = params.map((x, i) => x ? x.value() : p[i]);
     if ((c && !point) || (alt && a === null) || vals.includes(null)) return invalid();
@@ -215,9 +218,9 @@ function wpDialog(w, { back, fresh } = {}) {
       const k = +sel.value;
       if (extra.some(([x]) => +x === k)) return leaveTo(() => addAction(w.uid, k)); // точка остаётся, действие добавляется к ней
       cmd = k; p = (C.CMDS[cmd] ? C.CMDS[cmd][5] : w.p).slice(); draw();
-    } }, own.map(([k, v]) => option(k, v)), extra.length > 0 && h('optgroup', { label: 'Добавить действие в этой точке' }, extra.map(([k, v]) => option(k, v))));
+    } }, action ? groups(own) : own.map(([k, v]) => option(k, v)), groups(extra));
     alt = c = null;
-    const parts = [field(action ? 'Действие' : 'Команда', sel)];
+    const parts = [action && h('div', { class: 'row' }, QUICK.map(k => btn({ 183: 'Серво', 93: 'Пауза' }[k], () => { cmd = k; p = C.CMDS[k][5].slice(); draw(); }, cmd === k ? 'on' : ''))), field(action ? 'Действие' : 'Команда', sel)].filter(Boolean);
     if (known[2]) {
       alt = num('Высота, м', height, -500, 9000, v => { if (v !== null) height = v; }); c = coordFields([['Точка', at]]);
       parts.push(chips({ 3: 'Над Home', 0: 'Над морем', 10: 'Над землёй' }, frame, k => { frame = +k; draw(); }), alt.el, c.el);
@@ -227,7 +230,8 @@ function wpDialog(w, { back, fresh } = {}) {
     for (let i = 0; i < shown.length; i += 2) parts.push(h('div', { class: 'row' }, shown.slice(i, i + 2)));
     if (!action) parts.push(h('h3', {}, `ДЕЙСТВИЯ В ТОЧКЕ (${acts.length})`),
       ...acts.map(x => h('div', { class: 'item' }, h('div', { onclick: () => leaveTo(() => wpDialog(byUid(x.uid), { back: w.uid })) }, C.cmdName(x.cmd), h('small', {}, (C.CMDS[x.cmd] || [])[3] || '')))),
-      btn('+ Действие', () => leaveTo(() => addAction(w.uid, 206))));
+      h('div', { class: 'row' }, btn('+ Серво', () => leaveTo(() => addAction(w.uid, 183))), btn('+ Пауза', () => leaveTo(() => addAction(w.uid, 93)))),
+      btn('+ Другое действие', () => leaveTo(() => addAction(w.uid, 206))));
     body.replaceChildren(...parts);
   };
   const remove = () => {
@@ -316,6 +320,61 @@ async function buildRoute(k, agl, wantBack) {
     line(`Высота над Home от ${Math.min(...r.map(x => x.alt))} до ${Math.max(...r.map(x => x.alt))} м`), line('Обойдено меток: ' + z.length), g.low && line('Высоты встроенные, с запасом вверх'), ...warn.map(t => h('div', { class: 'warn' }, t))], [], 'Показать на карте');
 }
 
+// ── график высот ──
+const svg = (tag, attrs, ...kids) => { const e = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); e.append(...kids); return e; };
+const LOW = 20; // ниже этого над землёй — предупреждение
+async function profileDialog() {
+  const m = mission(), path = C.profilePath(m.home, m.wps);
+  if (!path.legs.length) return toast('Поставь хотя бы одну точку маршрута');
+  toast('Считаю рельеф…');
+  const g = await elevations(path.points);
+  if (!g) return dialog('График высот', [hint('Рельефа для этого места нет. Подключи интернет или скачай высоты Украины во вкладке ОФЛАЙН.')], [], 'Понятно');
+  const p = C.profile(m.home, m.wps, path, g, g.low && g.low[0]), low = p.min && p.min.clear < LOW, m0 = v => Math.round(v) + ' м';
+  const box = h('div', { class: 'chart' }), read = h('p', { class: 'read', 'aria-live': 'polite' });
+  const idle = () => read.replaceChildren('Веди пальцем по графику');
+  const draw = () => {
+    const W = Math.max(280, box.clientWidth), H = Math.min(300, Math.max(170, innerHeight * 0.36)), L = 44, R = 12, T = 22, B = 24;
+    const all = [...p.ground, ...p.flight.map(f => f.alt)], lo0 = Math.min(...all), hi0 = Math.max(...all), pad = Math.max(8, (hi0 - lo0) * 0.12), lo = lo0 - pad, hi = hi0 + pad;
+    const X = d => L + d / p.total * (W - L - R), Y = a => T + (hi - a) / (hi - lo) * (H - T - B), pt = (d, a) => X(d).toFixed(1) + ',' + Y(a).toFixed(1);
+    const root = svg('svg', { width: W, height: H, role: 'img', 'aria-label': `График высот: путь ${C.formatDist(p.total)}, наименьшая высота над землёй ${p.min ? m0(p.min.clear) : 'не определена'}` });
+    const text = (x, y, t, a) => svg('text', { x, y, 'text-anchor': a, fill: '#94a3b8', 'font-size': 11 }, t);
+    for (const v of C.ticks(lo, hi, 4)) root.append(svg('line', { x1: L, x2: W - R, y1: Y(v), y2: Y(v), stroke: '#1e293b' }), text(L - 6, Y(v) + 4, v, 'end'));
+    const km = p.total >= 2000;
+    for (const v of C.ticks(0, km ? p.total / 1000 : p.total, 4)) { const x = X(km ? v * 1000 : v); root.append(text(x, H - 6, String(v).replace('.', ',') + (v ? km ? ' км' : ' м' : ''), v === 0 ? 'start' : x > W - 40 ? 'end' : 'middle')); }
+    const edge = p.d.map((d, i) => pt(d, p.ground[i])).join(' ');
+    root.append(svg('polygon', { points: `${X(0)},${H - B} ${edge} ${X(p.total)},${H - B}`, fill: '#b45309', 'fill-opacity': .35 }), svg('polyline', { points: edge, fill: 'none', stroke: '#b45309', 'stroke-width': 2 }));
+    root.append(svg('polyline', { points: [pt(0, p.marks[0].alt), ...p.flight.map(f => pt(f.d, f.alt))].join(' '), fill: 'none', stroke: '#3987e5', 'stroke-width': 2, 'stroke-linejoin': 'round' }));
+    let last = -99;
+    for (const k of p.marks) {
+      const x = X(k.d), y = Y(k.alt);
+      root.append(svg('circle', { cx: x, cy: y, r: 4, fill: '#3987e5', stroke: '#0b1120', 'stroke-width': 2 }));
+      if (x - last > 18) { root.append(svg('text', { x: C.clamp(x, L + 4, W - R - 4), y: y - 9, 'text-anchor': 'middle', fill: '#e2e8f0', 'font-size': 11 }, k.label)); last = x; }
+    }
+    if (low) { const x = X(p.min.d), y = Y(C.flightAt(p.flight, p.min.d)); root.append(svg('circle', { cx: x, cy: y, r: 9, fill: 'none', stroke: '#ef4444', 'stroke-width': 2 })); }
+    const cursor = svg('g', { visibility: 'hidden' }, svg('line', { y1: T, y2: H - B, stroke: '#e2e8f0', 'stroke-dasharray': '3 3' }), svg('circle', { r: 5, fill: '#3987e5', stroke: '#fff', 'stroke-width': 2 }), svg('circle', { r: 4, fill: '#b45309', stroke: '#fff', 'stroke-width': 2 }));
+    root.append(cursor);
+    const scrub = e => {
+      const d = C.clamp((e.clientX - root.getBoundingClientRect().left - L) / (W - L - R), 0, 1) * p.total;
+      let i = 0; while (i < p.d.length - 2 && p.d[i + 1] < d) i++;
+      const t = p.d[i + 1] > p.d[i] ? C.clamp((d - p.d[i]) / (p.d[i + 1] - p.d[i]), 0, 1) : 0, gr = p.ground[i] + (p.ground[i + 1] - p.ground[i]) * t, f = C.flightAt(p.flight, d);
+      cursor.setAttribute('visibility', 'visible'); cursor.children[0].setAttribute('x1', X(d)); cursor.children[0].setAttribute('x2', X(d));
+      [[1, f], [2, gr]].forEach(([k, v]) => { cursor.children[k].setAttribute('cx', X(d)); cursor.children[k].setAttribute('cy', Y(v)); });
+      read.replaceChildren(h('b', {}, `${m0(f - gr)} над землёй`), ` · ${C.formatDist(d)} · борт ${m0(f)} · земля ${m0(gr)}`);
+    };
+    root.addEventListener('pointerdown', scrub); root.addEventListener('pointermove', scrub);
+    root.addEventListener('pointerleave', e => { if (e.pointerType === 'mouse') { cursor.setAttribute('visibility', 'hidden'); idle(); } });
+    box.replaceChildren(root);
+  };
+  const dlg = dialog('График высот', [
+    h('div', { class: 'legend' }, h('span', {}, h('i', { style: 'background:#3987e5' }), 'Борт'), h('span', {}, h('i', { style: 'background:#b45309' }), 'Земля'), h('span', { class: 'dim' }, 'м над морем')), box, read,
+    p.min && h('div', { class: p.min.clear < 10 ? 'err' : low ? 'warn' : '' }, `${low ? '⚠ ' : ''}Ниже всего: ${m0(p.min.clear)} над землёй на ${C.formatDist(p.min.d)}`),
+    g.low && hint('Высоты встроенные, земля показана с запасом вверх.'), hint('Деревья, здания и провода не показаны. RTL нарисован на высоте последней точки: настоящую задаёт RTL_ALT на борту.'),
+    h('details', {}, h('summary', {}, 'Таблица по точкам'), h('table', {}, h('tr', {}, ['Точка', 'Путь', 'Борт', 'Земля', 'Над землёй'].map(t => h('th', {}, t))),
+      p.marks.map(k => h('tr', {}, [k.label, C.formatDist(k.d), m0(k.alt), m0(k.ground), m0(k.alt - k.ground)].map(t => h('td', {}, t))))))], [], 'Закрыть');
+  dlg.classList.add('wide'); idle(); draw();
+  addEventListener('resize', draw); dlg.addEventListener('close', () => removeEventListener('resize', draw));
+}
+
 // ── погода и рельеф ──
 async function getJson(url) { const r = await fetch(url, { signal: AbortSignal.timeout(12000) }); if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }
 async function fetchWeather(p) {
@@ -395,23 +454,24 @@ async function openMap(meta, blobs) {
   const source = new OfflineMap.PMTiles(new BlobSource(blob)); await source.getHeader();
   offlineMap = { source, zoom: meta.zoom }; mapWaits = false;
   showMap(`Карта Украины на устройстве, ${Math.round(meta.size / 1e6)} МБ. Слой «Офлайн».`);
-  if (wantOffline || !navigator.onLine) setLayer('ua', wantOffline);
+  if (wantOffline || !navigator.onLine || shownLayer === 'ua') setLayer('ua', S.layer === 'ua' || wantOffline);
   drawTop(); drawPanel();
 }
 const onCellular = () => { const c = navigator.connection; return !!c && (c.saveData || c.type === 'cellular'); };
 async function loadMap(force) {
-  if (offlineMap || mapLoading) return;
+  if (mapLoading) return;
   mapLoading = true;
   try {
-    const store = await caches.open('map2-ua'), saved = await store.match('map/ua.json');
-    if (saved) {
-      const meta = await saved.json(), hits = await Promise.all(meta.parts.map(p => store.match('map/' + p)));
-      if (hits.every(Boolean)) return await openMap(meta, await Promise.all(hits.map(x => x.blob())));
+    const store = await caches.open('map2-ua'), saved = await store.match('map/ua.json').then(r => r && r.json());
+    if (saved && !offlineMap) {
+      const hits = await Promise.all(saved.parts.map(p => store.match('map/' + p)));
+      if (hits.every(Boolean)) await openMap(saved, await Promise.all(hits.map(x => x.blob())));
     }
-    const m = await fetch('map/ua.json', { cache: 'no-cache' });
-    if (!m.ok) return showMap('Карта Украины пока недоступна');
+    const m = await fetch('map/ua.json', { cache: 'no-cache' }).catch(e => { if (offlineMap) return null; throw e; });
+    if (!m || !m.ok) { if (!offlineMap) showMap('Карта Украины пока недоступна'); return; }
     const meta = await m.json(), mb = Math.round(meta.size / 1e6);
-    if (!force && onCellular()) { mapWaits = true; showMap(`Карта Украины, ${mb} МБ: мобильный интернет, поэтому ждёт твоего нажатия`); return drawPanel(); }
+    if (offlineMap && saved.parts.join() === meta.parts.join() && saved.size === meta.size) return;
+    if (!force && onCellular()) { mapWaits = true; showMap(`${offlineMap ? 'Есть новая карта Украины' : 'Карта Украины'}, ${mb} МБ: мобильный интернет, поэтому ждёт твоего нажатия`); return; }
     const blobs = [];
     let got = 0;
     for (const p of meta.parts) {
@@ -424,8 +484,11 @@ async function loadMap(force) {
     }
     await openMap(meta, blobs);
     await store.put('map/ua.json', new Response(JSON.stringify(meta)));
+    if (saved) for (const p of saved.parts) if (!meta.parts.includes(p)) await store.delete('map/' + p); // старую карту убираем только после новой
     toast('Карта Украины скачана');
-  } catch (e) { if (!offlineMap) showMap(e.name === 'QuotaExceededError' ? 'Для карты Украины не хватает места на устройстве' : 'Карту Украины скачать не удалось, проверь сеть и нажми ещё раз'); mapWaits = true; } finally { mapLoading = false; drawPanel(); }
+  } catch (e) {
+    showMap(e.name === 'QuotaExceededError' ? 'Для карты Украины не хватает места на устройстве' : 'Карту Украины скачать не удалось, проверь сеть и нажми ещё раз'); mapWaits = true;
+  } finally { mapLoading = false; drawPanel(); }
 }
 addEventListener('offline', () => { if (offlineMap && shownLayer !== 'ua') { setLayer('ua', false); drawTop(); toast('Сети нет: показываю офлайн-карту'); } });
 /** Верхние высоты клеток, в .low — нижние; null — файла нет или место за его границей. */
@@ -438,7 +501,8 @@ async function packHeights(points) {
     const raw = pack.blob.slice(pack.from + b[0], pack.from + b[0] + b[1]).stream().pipeThrough(new DecompressionStream('deflate'));
     pack.mem.set(key, C.packDecode(new Uint8Array(await new Response(raw).arrayBuffer())));
   }
-  const out = cells.map(([k, i]) => pack.mem.get(k).top[i]);
+  // Источник усредняет вершины, поэтому на неровных местах добавляем запас: треть перепада внутри клетки
+  const out = cells.map(([k, i]) => { const b = pack.mem.get(k); return b.top[i] + (b.top[i] - b.low[i]) * 0.33; });
   out.low = cells.map(([k, i]) => pack.mem.get(k).low[i]);
   if (pack.mem.size > 60) pack.mem.clear();
   return out;
@@ -554,7 +618,7 @@ const PANELS = {
       h('div', { class: 'wrap' }, btn('Новая', () => { const n = newMission('Миссия ' + (S.missions.length + 1), m.home); S.missions.push(n); S.active = n.id; commit(); }), btn('Имя', rename),
         btn('Удалить', () => confirmBox('Удалить миссию?', `«${m.name}» пропадёт без возможности вернуть.`, 'Удалить', () => { S.missions = S.missions.filter(x => x !== m); if (!S.missions.length) S.missions.push(newMission('Миссия 1', m.home)); S.active = S.missions[0].id; commit(); fit(); }), 'bad')),
       h('div', { class: 'row' }, btn('Открыть файл', () => picker.click()), btn('Сохранить файл', saveFile)), hint('Файлы .waypoints открываются в Mission Planner и в приложении Map2.'),
-      btn('Маршрут A → B', abDialog),
+      h('div', { class: 'row' }, btn('Маршрут A → B', abDialog), btn('График высот', profileDialog)),
       s.total > 0 && h('div', {}, `Путь ${C.formatDist(s.total)} · ${C.formatTime(s.time)}`, h('br'), s.range ? h('span', { class: s.reserve < 0 ? 'err' : 'dim' }, `Дальность ${C.formatDist(s.range)}, запас ${s.reserve < 0 ? '−' : ''}${C.formatDist(Math.abs(s.reserve))}`) : h('span', { class: 'err' }, 'Погода не позволяет лететь')),
       h('h3', {}, 'НОВЫЕ ТОЧКИ'), chips({ 3: 'Над Home', 0: 'Над морем', 10: 'Над землёй' }, S.frame, k => { S.frame = +k; commit(); }), alt.el,
       h('h3', {}, `МАРШРУТ (${m.wps.length})`),
@@ -588,7 +652,7 @@ const PANELS = {
       hint('Дальность — сколько борт пролетает в штиль без нагрузки.')];
   },
   offline() {
-    return [h('h3', {}, 'КАРТА'), h('p', { class: 'hint', id: 'uamap' }, mapText), !offlineMap && btn('Скачать карту Украины', () => loadMap(true), mapWaits ? 'main' : ''),
+    return [h('h3', {}, 'КАРТА'), h('p', { class: 'hint', id: 'uamap' }, mapText), (!offlineMap || mapWaits) && btn('Скачать карту Украины', () => loadMap(true), mapWaits ? 'main' : ''),
       hint('Дороги, населённые пункты, вода, леса. Включается сама, когда пропадает сеть. Спутник без сети виден только там, где ты его уже смотрел.'),
       h('h3', {}, 'ВЫСОТЫ'), h('p', { class: 'hint', id: 'pack' }, packText), !pack && btn('Скачать высоты Украины', () => loadPack(true)), btn('Точные высоты 30 км вокруг Home', downloadDem),
       h('p', { class: 'hint', id: 'dem' }, demText || 'Около 10 МБ. С ними высота Home и маршрут точнее. Источник: Terrain Tiles (Mapzen, SRTM, USGS и другие).')];

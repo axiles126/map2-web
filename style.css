@@ -38,6 +38,10 @@ dialog{width:min(440px,calc(100% - 16px));max-height:calc(100dvh - 24px);backgro
 dialog::backdrop{background:rgba(0,0,0,.6)}
 dialog form{display:flex;flex-direction:column;gap:10px;padding:14px;margin:0}
 dialog h2{margin:0;font-size:16px;overflow-wrap:anywhere}
+.wide{width:min(900px,calc(100% - 16px))}
+.chart{min-height:170px;touch-action:none}.chart svg{display:block;cursor:crosshair;touch-action:none}
+.read{margin:0;min-height:40px}.legend{display:flex;gap:14px;font-size:12px}.legend i{display:inline-block;width:14px;height:3px;vertical-align:middle;margin-right:6px}
+summary{cursor:pointer;min-height:32px;color:var(--dim)}table{width:100%;border-collapse:collapse;font-size:12px;font-variant-numeric:tabular-nums}th,td{padding:4px 3px;border-bottom:1px solid var(--line);text-align:right}th{color:var(--dim);font-weight:400}th:first-child,td:first-child{text-align:left}
 .acts{display:flex;justify-content:flex-end;gap:6px;flex-wrap:wrap;margin-top:4px}
 .sw{width:40px;padding:0}.sw.on{outline:3px solid #fff}
 #toast{display:block;margin:0;color:var(--text);position:fixed;z-index:3000;inset:auto;left:50%;bottom:calc(90px + env(safe-area-inset-bottom));transform:translateX(-50%);width:max-content;max-width:88%;background:#030712;border:1px solid var(--line);border-radius:4px;padding:9px 13px;opacity:0;transition:opacity .2s;pointer-events:none}

@@ -19,6 +19,7 @@ jobs:
       - name: Карта Украины
         run: |
           set -euo pipefail
+          pip install pmtiles mapbox-vector-tile
           mkdir -p /tmp/pm && cd /tmp/pm
           gh release download -R protomaps/go-pmtiles -p '*Linux_x86_64.tar.gz'
           tar xzf *Linux_x86_64.tar.gz
